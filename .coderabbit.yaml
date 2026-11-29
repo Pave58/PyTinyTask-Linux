@@ -14,7 +14,7 @@ reviews:
     drafts: false
     # Review every PR fully, including the very first one that brings in
     # the whole codebase.
-    auto_incremental_review: false
+    auto_incremental_review: true
   path_filters:
     # Build artifacts and user data never reach the repo (see .gitignore),
     # but keep the filter explicit as a guard.
