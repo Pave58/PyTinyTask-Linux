@@ -52,7 +52,7 @@ so the released AppImage also runs on Debian/Ubuntu, Arch and Fedora.
 1. Download or clone the repository and enter the `PyTinyTask-LINUX` folder:
 
 ```bash
-git clone https://github.com/pavehiro77/PyTinyTask-LINUX.git
+git clone https://github.com/Pave58/PyTinyTask-LINUX.git
 cd PyTinyTask-LINUX
 ./install.sh
 ```
