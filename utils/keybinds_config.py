@@ -132,7 +132,7 @@ class KeybindsManager:
                     logger.warning(f"Invalid keybinds file format, expected dict")
                     return False
             return True
-        except (json.JSONDecodeError, OSError) as e:
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
             logger.error(f"Failed to load keybinds: {e}")
             return False
     

@@ -201,9 +201,16 @@ def check_layout():
 
 
 def check_isolated_playback():
+    from .headless_sway import _find_sway_path
+
     helper = os.path.join(os.path.dirname(__file__), "native", "wayland-input")
     missing = []
-    for tool in ("sway", "swaymsg", "grim"):
+    # Resolve sway exactly like the launcher does (PYTINYTASK_SWAY override and
+    # the private pointer-lock build), otherwise the doctor warns about a
+    # "missing" sway the launcher can start just fine.
+    if not _find_sway_path():
+        missing.append("sway")
+    for tool in ("swaymsg", "grim"):
         if not shutil.which(tool):
             missing.append(tool)
     if not os.path.isfile(helper) or not os.access(helper, os.X_OK):
@@ -240,7 +247,7 @@ def test_input(inj, bridge):
     print("\nPointer test: do NOT touch the mouse or touchpad until it finishes...")
     rect = screen.get_virtual_screen_rect()
     w, h = rect[2] - rect[0], rect[3] - rect[1]
-    worst, unstable = 0, 0
+    worst, unstable, stable_count = 0, 0, 0
     for fx, fy in ((0.1, 0.1), (0.5, 0.5), (0.9, 0.9), (0.9, 0.1), (0.1, 0.9)):
         x, y = rect[0] + int(w * fx), rect[1] + int(h * fy)
         got, stable = _probe(inj, bridge, rect, x, y)
@@ -249,6 +256,7 @@ def test_input(inj, bridge):
             return
         err = max(abs(got[0] - x), abs(got[1] - y))
         if stable:
+            stable_count += 1
             worst = max(worst, err)
         else:
             unstable += 1
@@ -257,7 +265,10 @@ def test_input(inj, bridge):
     if unstable:
         report(WARN, f"{unstable} probe(s) were disturbed by something else moving the pointer",
                "Run it again without touching the mouse/touchpad (rest your hands off the laptop).")
-    if worst <= 1:
+    if worst == 0 and unstable and stable_count == 0:
+        report(WARN, "Pointer positioning test inconclusive: every probe was disturbed",
+               "Run it again without touching the mouse/touchpad.")
+    elif worst <= 1:
         if not unstable:
             report(OK, "Absolute pointer positioning is exact")
         else:

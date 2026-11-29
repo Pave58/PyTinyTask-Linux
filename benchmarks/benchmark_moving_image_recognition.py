@@ -134,9 +134,12 @@ def run(args):
     reference = OriginalTemplateMatcher()
     metrics = {
         name: {"samples_ms": [], "errors_px": [], "hits": 0, "misses": 0,
-               "false_positives": 0, "results": []}
+               "location_errors": 0, "false_positives": 0, "results": []}
         for name in ("original", "candidate")
     }
+    # A detection counts as a hit only when its center is close enough to the
+    # true target center; a match elsewhere is a location error, not recall.
+    hit_tolerance_px = max(2.0, 0.25 * min(tw, th))
     frames = 0
     with tempfile.TemporaryDirectory(prefix="pytinytask-moving-image-") as temporary_dir:
         template_path = Path(temporary_dir) / "moving-target.png"
@@ -170,8 +173,11 @@ def run(args):
                         item["samples_ms"].append(elapsed_ms)
                         if result.found and result.x is not None and result.y is not None:
                             error = math.hypot(result.x - (x + tw // 2), result.y - (y + th // 2))
-                            item["hits"] += 1
                             item["errors_px"].append(error)
+                            if error <= hit_tolerance_px:
+                                item["hits"] += 1
+                            else:
+                                item["location_errors"] += 1
                             item["results"].append((direction, speed, x, y, result.x, result.y, error, elapsed_ms))
                         else:
                             item["misses"] += 1
@@ -202,6 +208,7 @@ def run(args):
         median_error = f"{statistics.median(errors_px):.2f}px" if errors_px else "n/a (no detections)"
         within_budget = 100 * sum(value <= budget_ms for value in samples_ms) / max(1, len(samples_ms))
         print(f"{name}: recall={hits}/{hits + misses} ({100 * hits / max(1, hits + misses):.1f}%), "
+              f"location errors={item['location_errors']}, "
               f"false positives={item['false_positives']}/{args.negative_frames}, "
               f"position error median={median_error}, p95={percentile(errors_px, 95):.2f}px, "
               f"median latency={statistics.median(samples_ms):.2f}ms, "

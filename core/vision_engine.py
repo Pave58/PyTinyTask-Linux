@@ -127,6 +127,10 @@ class VisionEngine:
         self._good_sizes.clear()
 
     def _template_cache_key(self, target, use_edges):
+        # An explicit in-memory image must never be cached under the path key:
+        # two different images sharing a path would return stale pixels.
+        if target.template_image is not None:
+            return None
         if not target.template_path:
             return None
         path = resolve_template_path(target.template_path, self.templates_dir)
@@ -290,6 +294,7 @@ class VisionEngine:
             results.append(self._detect_on_screen(
                 target_screen, target, screen_gray=target_gray, screen_rgb=target_rgb,
                 half_screen=target_half,
+                origin=(origin_x + rx0, origin_y + ry0) if target.search_region else None,
             ))
         return results
 
@@ -308,10 +313,11 @@ class VisionEngine:
 
         return self._detect_on_screen(screen, target)
 
-    def _detect_on_screen(self, screen, target: VisionTarget, *, screen_gray=None, screen_rgb=None, half_screen=None) -> VisionResult:
+    def _detect_on_screen(self, screen, target: VisionTarget, *, screen_gray=None, screen_rgb=None, half_screen=None, origin=None) -> VisionResult:
         return self._detect_template(
             screen, target.template_image, target,
             screen_gray=screen_gray, screen_rgb=screen_rgb, half_screen=half_screen,
+            origin=origin,
         )
 
     def _pil_to_gray(self, image):
@@ -353,7 +359,7 @@ class VisionEngine:
             return cv2.Canny(gray, 50, 150)
         return gray
 
-    def _detect_template(self, screen, template, target: VisionTarget, *, screen_gray=None, screen_rgb=None, half_screen=None) -> VisionResult:
+    def _detect_template(self, screen, template, target: VisionTarget, *, screen_gray=None, screen_rgb=None, half_screen=None, origin=None) -> VisionResult:
         template_cv = self._prepared_template(template, target, use_edges=target.use_edges)
         if template_cv is None:
             return VisionResult(False, method="template", search_region=target.search_region)
@@ -403,9 +409,20 @@ class VisionEngine:
             # Constant templates need normalized difference because correlation
             # is undefined for them.
             if float(np.std(scaled_template)) < 1.0:
-                result = cv2.matchTemplate(screen_cv, scaled_template, cv2.TM_SQDIFF_NORMED)
-                min_val, _, min_loc, _ = cv2.minMaxLoc(result)
-                max_val, max_loc = 1.0 - float(min_val), min_loc
+                if not np.any(scaled_template):
+                    # TM_SQDIFF_NORMED is undefined for a zero-energy (all
+                    # black) template and reports a difference of 1 everywhere.
+                    # Use the unnormalized metric and scale the worst-case
+                    # error back into a 0..1 confidence.
+                    result = cv2.matchTemplate(screen_cv, scaled_template, cv2.TM_SQDIFF)
+                    min_val, _, min_loc, _ = cv2.minMaxLoc(result)
+                    max_error = float(tw * th) * 255.0 * 255.0
+                    max_val = 1.0 - float(min_val) / max_error if max_error else 0.0
+                    max_loc = min_loc
+                else:
+                    result = cv2.matchTemplate(screen_cv, scaled_template, cv2.TM_SQDIFF_NORMED)
+                    min_val, _, min_loc, _ = cv2.minMaxLoc(result)
+                    max_val, max_loc = 1.0 - float(min_val), min_loc
             else:
                 if screen_rgb is not None and template_rgb is not None:
                     if tw == base_tw and th == base_th:
@@ -421,8 +438,15 @@ class VisionEngine:
                     half_screen=half_screen,
                 )
             if max_val > best.confidence:
-                offset_x = target.search_region[0] if target.search_region else 0
-                offset_y = target.search_region[1] if target.search_region else 0
+                if origin is not None:
+                    # The caller cropped the frame itself (possibly clamping
+                    # the ROI), so use the crop's real origin, not the
+                    # requested search_region.
+                    offset_x, offset_y = origin
+                elif target.search_region:
+                    offset_x, offset_y = target.search_region[0], target.search_region[1]
+                else:
+                    offset_x = offset_y = 0
                 best = VisionResult(
                     found=max_val >= target.confidence,
                     x=offset_x + max_loc[0] + tw // 2,

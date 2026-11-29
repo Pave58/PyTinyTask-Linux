@@ -34,6 +34,8 @@ class KeybindsDialog(tk.Toplevel):
         self.reserved_keybinds = reserved_keybinds or {}
         self.on_save = on_save
         self.editing_action = None
+        self._edit_listener = None
+        self._edit_session = None
         self.draft_keybinds = self.keybinds_manager.clone_bindings()
         self._conflicted_actions = set()
         self.saved = False
@@ -474,9 +476,19 @@ class KeybindsDialog(tk.Toplevel):
         self.editing_action = action
         button.config(text="Key or mouse...", bg="#1f6feb")
 
+        # A new capture invalidates any pending completion from the previous
+        # one, even for the same action.
+        self._stop_edit_listener()
+        session = object()
+        self._edit_session = session
+
         mouse_listener = {'listener': None}
 
         def finish_edit(normalized_keybind):
+            if self._edit_session is not session:
+                return
+            self._edit_session = None
+
             is_valid, message = self.keybinds_manager.validate_binding(
                 action,
                 normalized_keybind,
@@ -494,6 +506,7 @@ class KeybindsDialog(tk.Toplevel):
                 except Exception:
                     pass
                 mouse_listener['listener'] = None
+            self._edit_listener = None
 
             if is_valid:
                 self.draft_keybinds[action] = normalized_keybind
@@ -519,7 +532,9 @@ class KeybindsDialog(tk.Toplevel):
                 modifiers.append("Control")
             if event.state & 0x0001:  # Shift
                 modifiers.append("Shift")
-            if event.state & 0x20000:  # Alt
+            # Alt reaches Tk as Mod1 (0x0008) on X11; 0x20000 covers the
+            # numeric Alt mask some platforms report (matches _build_mouse_keybind).
+            if event.state & (0x0008 | 0x20000):  # Alt / Mod1
                 modifiers.append("Alt")
             
             key = event.keysym
@@ -559,14 +574,19 @@ class KeybindsDialog(tk.Toplevel):
 
             normalized = self._build_mouse_keybind(key_name)
 
-            self.after(0, lambda nk=normalized: finish_edit(nk))
+            try:
+                self.after(0, lambda nk=normalized: finish_edit(nk))
+            except tk.TclError:
+                pass
 
         self.bind("<Key>", on_key)
         try:
             mouse_listener['listener'] = mouse.Listener(on_click=on_mouse_click)
+            self._edit_listener = mouse_listener['listener']
             mouse_listener['listener'].start()
         except Exception:
             mouse_listener['listener'] = None
+            self._edit_listener = None
     
     def reset_single_keybind(self, action: str, button: tk.Button, reset_btn: tk.Button):
         """
@@ -633,8 +653,19 @@ class KeybindsDialog(tk.Toplevel):
             self.keybinds_manager.replace_keybinds(previous_keybinds)
             messagebox.showerror("Error", "Failed to save shortcuts.", parent=self)
     
+    def _stop_edit_listener(self):
+        listener = getattr(self, '_edit_listener', None)
+        if listener is not None:
+            try:
+                listener.stop()
+            except Exception:
+                pass
+            self._edit_listener = None
+
     def close(self):
         """Close the dialog"""
+        self._edit_session = None
+        self._stop_edit_listener()
         if self.editing_action is not None:
             self.unbind("<Key>")
             self.editing_action = None

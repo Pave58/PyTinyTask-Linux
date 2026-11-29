@@ -156,7 +156,9 @@ python3 -m venv .venv
 
 if command -v cargo >/dev/null 2>&1; then
     say "Optional native helper (Rust cursor index)"
-    ./build-rust.sh
+    if ! ./build-rust.sh; then
+        echo "Optional Rust helper build failed; continuing with the Python cursor-index fallback."
+    fi
 else
     echo "Rust/cargo not found; continuing with the fully supported Python cursor-index fallback."
     echo "Install cargo later and run ./build-rust.sh to enable the measured native helper."
@@ -179,7 +181,24 @@ run_sudo bash -c '
 say "5/6 One-click launcher + application menu entry"
 chmod +x pytinytask.sh install.sh
 mkdir -p "$HOME/.local/share/applications"
-sed "s|@APP_DIR@|$APP_DIR|g" packaging/pytinytask.desktop.in > "$HOME/.local/share/applications/pytinytask.desktop"
+# Replace the placeholder from Python: sed would treat &, | and \ in the
+# path specially, and Exec needs its own escaping for quoted arguments.
+APP_DIR="$APP_DIR" ./.venv/bin/python - <<'PY'
+import os
+import pathlib
+
+app_dir = os.environ["APP_DIR"]
+exec_path = (
+    app_dir.replace("\\", "\\\\")
+    .replace("`", "\\`")
+    .replace("$", "\\$")
+    .replace('"', '\\"')
+    .replace("%", "%%")
+)
+template = pathlib.Path("packaging/pytinytask.desktop.in").read_text(encoding="utf-8")
+target = pathlib.Path(os.path.expanduser("~/.local/share/applications/pytinytask.desktop"))
+target.write_text(template.replace("@APP_DIR@", exec_path), encoding="utf-8")
+PY
 update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
 
 if [[ "${XDG_CURRENT_DESKTOP:-}" == *GNOME* ]] || command -v gnome-shell >/dev/null 2>&1; then
@@ -189,9 +208,16 @@ if [[ "${XDG_CURRENT_DESKTOP:-}" == *GNOME* ]] || command -v gnome-shell >/dev/n
     mkdir -p "$EXT_DST"
     cp -r "$APP_DIR/packaging/gnome-extension/$EXT_UUID/"* "$EXT_DST/"
     if command -v gnome-extensions >/dev/null 2>&1; then
-        gnome-extensions enable "$EXT_UUID" || true
+        if gnome-extensions enable "$EXT_UUID"; then
+            echo "Installed $EXT_UUID to $EXT_DST (log out and back in if this is the first install)."
+        else
+            echo "Installed $EXT_UUID to $EXT_DST, but it could not be enabled in this session."
+            echo "Log out and back in, then run: gnome-extensions enable $EXT_UUID"
+        fi
+    else
+        echo "Installed $EXT_UUID to $EXT_DST."
+        echo "Log out and back in, then enable it from GNOME Extensions."
     fi
-    echo "Installed $EXT_UUID to $EXT_DST (log out and back in if this is the first install)."
 fi
 
 say "6/6 Checking available desktop backends"

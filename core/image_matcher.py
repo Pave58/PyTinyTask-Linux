@@ -215,15 +215,20 @@ class ImageMatcher:
             # Auto-generate filename
             path = self._next_template_name()
 
-        canonical_path = canonicalize_template_path(path)
-
-        # If path is just a filename, prepend templates dir
-        if not os.path.isabs(canonical_path) and os.sep not in canonical_path and '/' not in canonical_path:
-            full_path = os.path.join(self.templates_dir, canonical_path)
-        elif os.path.isabs(canonical_path):
-            full_path = canonical_path
+        # Keep the physical destination the caller asked for; canonicalization
+        # is only for the reference returned (and for simple relative names).
+        expanded_path = os.path.expandvars(str(path))
+        if os.path.isabs(expanded_path):
+            full_path = expanded_path
         else:
-            full_path = os.path.join(PYTINYTASK_DIR, canonical_path)
+            canonical_path = canonicalize_template_path(path)
+            # If path is just a filename, prepend templates dir
+            if not os.path.isabs(canonical_path) and os.sep not in canonical_path and '/' not in canonical_path:
+                full_path = os.path.join(self.templates_dir, canonical_path)
+            elif os.path.isabs(canonical_path):
+                full_path = canonical_path
+            else:
+                full_path = os.path.join(PYTINYTASK_DIR, canonical_path)
         
         # Ensure .png extension
         if not full_path.lower().endswith('.png'):

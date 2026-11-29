@@ -1735,7 +1735,17 @@ class CanvasMixin:
             if action.type != 'release' or not click_stack:
                 continue
 
-            click_info = click_stack.pop()
+            # Pair each release with the pending press of the same button:
+            # L-down, R-down, L-up must not consume the right-button press.
+            release_button = action.data.get('button', 'left')
+            click_index = None
+            for i in range(len(click_stack) - 1, -1, -1):
+                if click_stack[i].get('button', 'left') == release_button:
+                    click_index = i
+                    break
+            if click_index is None:
+                continue
+            click_info = click_stack.pop(click_index)
             hold_duration = max(0.0, action.timestamp - click_info['timestamp'])
             if hold_duration < 0.1:
                 color = "#FFA500"
@@ -2927,7 +2937,17 @@ class CanvasMixin:
                                        'effective_raw_x': raw_x, 'effective_raw_y': raw_y,
                                        'timestamp': action.timestamp})
                 elif action.type == 'release' and click_stack:
-                    click_info = click_stack.pop()
+                    # Pair each release with the pending press of the same
+                    # button (L-down, R-down, L-up must not consume R).
+                    release_button = action.data.get('button', 'left')
+                    click_index = None
+                    for i in range(len(click_stack) - 1, -1, -1):
+                        if click_stack[i].get('button', 'left') == release_button:
+                            click_index = i
+                            break
+                    if click_index is None:
+                        continue
+                    click_info = click_stack.pop(click_index)
                     # Calculate hold duration
                     hold_duration = max(0.0, action.timestamp - click_info['timestamp'])
                     
@@ -3466,8 +3486,11 @@ class CanvasMixin:
             self.draw_path()
             if len(self.selected_indices) == 1:
                 self.show_properties(self.selected_indices[0])
-            else:
+            elif self.selected_indices:
                 self.show_properties(self.selected_indices[0])  # Show multi-select info
+            else:
+                # Ctrl-click removed the last selected item
+                self.show_properties(None)
         else:
             # Clicked on empty space - start rubber band
             if not ctrl_pressed:

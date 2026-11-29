@@ -66,7 +66,9 @@ def _expand_exec(exec_line: str, *, name: str, desktop_file: Path, icon: str) ->
             }.get(code, code)
 
         value = _FIELD_CODE.sub(replace, token)
-        if value:
+        # An explicit empty argument ("") is positional and must be preserved;
+        # only drop arguments that became empty because they *were* a field code.
+        if value or token and _FIELD_CODE.fullmatch(token) is None:
             argv.append(value)
     if not argv or not argv[0]:
         raise ValueError('Desktop application has no launch command')
@@ -75,7 +77,8 @@ def _expand_exec(exec_line: str, *, name: str, desktop_file: Path, icon: str) ->
 
 def _application_dirs() -> list[Path]:
     data_home = Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local/share')
-    data_dirs = os.environ.get('XDG_DATA_DIRS', '/usr/local/share:/usr/share')
+    # XDG spec: an EMPTY XDG_DATA_DIRS means the defaults, same as unset.
+    data_dirs = os.environ.get('XDG_DATA_DIRS') or '/usr/local/share:/usr/share'
     result = [data_home / 'applications']
     result.extend(Path(part) / 'applications' for part in data_dirs.split(':') if part)
     return result
@@ -110,7 +113,9 @@ def list_desktop_applications() -> list[DesktopApplication]:
                     by_id[desktop_id] = None
                     continue
                 try_exec = section.get('TryExec', fallback='').strip()
-                if try_exec and shutil.which(try_exec) is None and not Path(try_exec).is_file():
+                # TryExec must resolve to an *executable*; is_file() alone would
+                # accept a 0644 regular file the shell could never run.
+                if try_exec and shutil.which(try_exec) is None:
                     by_id[desktop_id] = None
                     continue
                 icon = section.get('Icon', fallback='').strip()

@@ -218,8 +218,8 @@ class PreviewMixin:
 
             try:
                 self.withdraw()
-                self.update_idletasks()
                 was_withdrawn = True
+                self.update_idletasks()
             except Exception:
                 pass
 

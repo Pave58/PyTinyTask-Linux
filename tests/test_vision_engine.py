@@ -412,6 +412,25 @@ class VisionEngineTests(unittest.TestCase):
         self.assertIsNone(player._execute_vision_wait(action))
         self.assertEqual(len(engine.calls), 2)
 
+    def test_zero_energy_all_black_template_distinguishes_black_from_white(self):
+        import os
+        import tempfile
+        from PIL import Image
+        from core.vision_engine import VisionEngine, VisionTarget, CV2_AVAILABLE
+        if not CV2_AVAILABLE:
+            self.skipTest('OpenCV not available')
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpl_path = os.path.join(tmp, 'black.png')
+            Image.new('RGB', (16, 16), (0, 0, 0)).save(tmpl_path)
+            black_frame = Image.new('RGB', (64, 64), (0, 0, 0))
+            white_frame = Image.new('RGB', (64, 64), (255, 255, 255))
+            current = [black_frame]
+            engine = VisionEngine(tmp, capture_provider=lambda _r: current[0])
+            target = VisionTarget(template_path=tmpl_path, confidence=0.95)
+            self.assertTrue(engine.detect(target).found)
+            current[0] = white_frame
+            self.assertFalse(engine.detect(target).found)
+
 
 if __name__ == '__main__':
     unittest.main()

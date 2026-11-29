@@ -282,10 +282,11 @@ PYTHONPATH=. .venv/bin/python tools/test_isolated_playback_direct.py
   desktops. Native Wayland UI support is not implemented.
 - Image search uses the same screenshot backend as footage. On Plasma, KWin is preferred; other
   desktops use the XDG screenshot portal or available compositor tools.
-- Plasma 6 provides a live cursor feed and KWin window tools. On GNOME and other desktops, input
-  recording and playback still work through evdev/uinput, while cursor positions are estimated
-  from relative mouse events; window-specific capture is unavailable. This lowers position
-  accuracy, especially after starting a recording when the cursor is already away from center.
+- Plasma 6 provides a live cursor feed and KWin window tools. On GNOME, install the bundled
+  Shell bridge extension for the cursor feed; mouse recording requires it and is refused when
+  the feed is unavailable. Keyboard recording and playback work through evdev/uinput without
+  the bridge. Other desktops can record keyboard input, but mouse recording needs a compositor
+  cursor feed.
 
 ---
 

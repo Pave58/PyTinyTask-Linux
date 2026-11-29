@@ -120,6 +120,7 @@ class Recorder(LinuxCaptureMixin):
         self.game_mode: bool = False
         self._timestamp_offset: float = 0.0
         self._clock_start_ns: int = 0
+        self._stop_timestamp: Optional[float] = None
         self._pause_started_ns: int = 0
         self._paused_total_ns: int = 0
         self._pause_lock = threading.RLock()
@@ -390,6 +391,12 @@ class Recorder(LinuxCaptureMixin):
             cursor_source_size: Optional host-window size used to scale cursor
                 samples into the target's coordinate space
         """
+        # Cheap early rejection so a duplicate start never allocates footage.
+        with self.lock:
+            if self.recording:
+                logger.warning("Recording already in progress, ignoring start()")
+                return
+
         try:
             self._capture_cursor_origin = (int(cursor_origin[0]), int(cursor_origin[1]))
         except (TypeError, ValueError, IndexError):
@@ -439,11 +446,16 @@ class Recorder(LinuxCaptureMixin):
             # Prevent double-start race condition
             if self.recording:
                 logger.warning("Recording already in progress, ignoring start()")
+                # The early guard can lose a race; never leak the footage
+                # allocated by this rejected attempt.
+                if footage_store_path:
+                    delete_footage_store(footage_store_path)
                 return
             
             self.actions = base_actions
             self.start_time = time.time()
             self._clock_start_ns = self._now_ns()
+            self._stop_timestamp = None
             self.recording = True
             self.paused = False
             self.pause_time = 0
@@ -527,6 +539,10 @@ class Recorder(LinuxCaptureMixin):
             stop_cursor = self._get_cursor_position() if self.rec_mouse else None
         except Exception:
             stop_cursor = None
+
+        # Block new events from the moment stop is requested; the capture
+        # backends can take seconds to flush.
+        self._stop_timestamp = stop_timestamp
 
         with self._pause_lock:
             if self._pause_started_ns:
@@ -842,6 +858,13 @@ class Recorder(LinuxCaptureMixin):
             return
 
         dt = self._current_recording_timestamp() if timestamp is None else max(0.0, float(timestamp))
+
+        # Events that arrive after stop() was requested must not extend the
+        # macro, even though ``recording`` stays True while the backends are
+        # flushed. Already-queued events carry earlier timestamps and pass.
+        stop_timestamp = getattr(self, '_stop_timestamp', None)
+        if stop_timestamp is not None and not force and dt >= stop_timestamp:
+            return
 
         if (not game_mode_anchor and kwargs.get('input_mode') != 'relative'
                 and action_type in ['move', 'click', 'release', 'scroll']):

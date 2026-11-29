@@ -20,6 +20,10 @@ _APP_DIR = os.path.dirname(os.path.abspath(__file__))
 def _resolve_runtime_workdir() -> str:
     override = os.environ.get("PYTINYTASK_DATA_DIR")
     if override:
+        # Must be absolute before os.chdir() below, otherwise a relative value
+        # like "data" would resolve against the original CWD for makedirs but
+        # export a still-relative path afterwards.
+        override = os.path.abspath(override)
         os.makedirs(override, exist_ok=True)
         return override
     if os.environ.get("APPIMAGE") or not os.access(_APP_DIR, os.W_OK):

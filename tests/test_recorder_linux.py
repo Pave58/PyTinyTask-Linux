@@ -416,7 +416,9 @@ class RecorderLinuxTests(unittest.TestCase):
         # Raw deltas are unaccelerated device units and the origin would be a
         # guess, so a recording made this way starts and replays in the wrong
         # places. It must fail loudly instead of looking successful.
-        with mock.patch.object(capture.kwin, 'get_tracker', lambda: None), \
+        with mock.patch.object(capture.compositor, 'is_kde', lambda: True), \
+             mock.patch.object(capture.compositor, 'is_gnome', lambda: False), \
+             mock.patch.object(capture.kwin, 'get_tracker', lambda: None), \
              mock.patch.object(capture.system, 'cursor_position', lambda: None), \
              mock.patch.object(capture.compositor, 'bridge_error', lambda: 'bridge is off'):
             with self.assertRaises(RuntimeError) as ctx:
@@ -500,6 +502,16 @@ class RecorderLinuxTests(unittest.TestCase):
             self.start()
         self.assertIn('/dev/input', str(ctx.exception))
         self.assertFalse(self.rec.recording)
+
+    def test_duplicate_start_is_ignored_and_stop_timestamp_drops_late_events(self):
+        self.start()
+        first_token = self.rec._hub_token
+        self.start()
+        self.assertEqual(self.rec._hub_token, first_token)
+        self.rec.stop()
+        late_ts = self.rec._stop_timestamp + 0.05
+        self.rec.record_event('move', x=10, y=10, timestamp=late_ts)
+        self.assertEqual(self.rec.actions, [])
 
 
 if __name__ == '__main__':

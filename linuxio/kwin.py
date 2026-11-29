@@ -105,19 +105,25 @@ class KWinBridge:
 
     def __init__(self) -> None:
         self.conn = Connection()
-        self.service = SERVICE_BASE
-        if not self.conn.request_name(self.service):
-            self.service = f"{SERVICE_BASE}.p{os.getpid()}"
-            self.conn.request_name(self.service)
-        self.pos_callbacks: List[Callable[[int, int, int], None]] = []
-        self._oneshot: Dict[str, Tuple[threading.Event, list]] = {}
-        self._lock = threading.Lock()
-        self._loaded: Dict[str, int] = {}
-        self.script_dir = os.path.join(
-            os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir(), f"pytinytask-kwin-{os.getuid()}")
-        os.makedirs(self.script_dir, exist_ok=True)
-        for member in ("Pos", "Screens", "Windows"):
-            self.conn.export(OBJECT_PATH, INTERFACE, member, getattr(self, "_on_" + member.lower()))
+        try:
+            self.service = SERVICE_BASE
+            if not self.conn.request_name(self.service):
+                self.service = f"{SERVICE_BASE}.p{os.getpid()}"
+                if not self.conn.request_name(self.service):
+                    raise RuntimeError("could not claim a D-Bus service name")
+            self.pos_callbacks: List[Callable[[int, int, int], None]] = []
+            self._oneshot: Dict[str, Tuple[threading.Event, list]] = {}
+            self._lock = threading.Lock()
+            self._loaded: Dict[str, int] = {}
+            self.script_dir = os.path.join(
+                os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir(), f"pytinytask-kwin-{os.getuid()}")
+            os.makedirs(self.script_dir, exist_ok=True)
+            for member in ("Pos", "Screens", "Windows"):
+                self.conn.export(OBJECT_PATH, INTERFACE, member, getattr(self, "_on_" + member.lower()))
+        except BaseException:
+            # Never leak the session-bus socket when initialization fails.
+            self.conn.close()
+            raise
 
     # ── helper-service callbacks (called by KWin) ──────────────────────────
     def _on_pos(self, msg: Message) -> None:

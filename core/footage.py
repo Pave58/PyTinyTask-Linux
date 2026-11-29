@@ -296,6 +296,19 @@ class FootageStore:
 
 
 def _row_to_frame(row) -> Optional[Dict[str, Any]]:
+    # Reject malformed rows before any conversion so one bad frame cannot
+    # abort restoration of the remaining sidecar.
+    try:
+        image = row[1]
+        if not isinstance(image, (bytes, bytearray, memoryview)) or not image:
+            return None
+        timestamp = float(row[0])
+        width = int(row[4] or FOOTAGE_WIDTH)
+        height = int(row[5] or FOOTAGE_HEIGHT)
+    except (TypeError, ValueError, OverflowError, IndexError):
+        return None
+    if width <= 0 or height <= 0:
+        return None
     try:
         source_rect = json.loads(row[2]) if row[2] else []
     except Exception:
@@ -305,13 +318,13 @@ def _row_to_frame(row) -> Optional[Dict[str, Any]]:
     except Exception:
         cursor_position = []
     return {
-        "timestamp": float(row[0]),
-        "image": bytes(row[1]),
+        "timestamp": timestamp,
+        "image": bytes(image),
         "source_rect": source_rect,
         "cursor_position": cursor_position,
         "format": row[3] or FOOTAGE_FORMAT,
-        "width": int(row[4] or FOOTAGE_WIDTH),
-        "height": int(row[5] or FOOTAGE_HEIGHT),
+        "width": width,
+        "height": height,
     }
 
 
@@ -324,10 +337,21 @@ def create_temp_footage_store(frames: Optional[Iterable[Dict[str, Any]]] = None)
     handle = tempfile.NamedTemporaryFile(prefix=FOOTAGE_TEMP_PREFIX, suffix=FOOTAGE_SIDECAR_EXT, delete=False)
     path = handle.name
     handle.close()
-    store = FootageStore(path, writable=True)
-    if frames:
-        store.append_frames(frames)
-    return store
+    store = None
+    try:
+        store = FootageStore(path, writable=True)
+        if frames:
+            store.append_frames(frames)
+        return store
+    except BaseException:
+        # Only hand ownership of the temp file over after full success.
+        if store is not None:
+            try:
+                store.close()
+            except Exception:
+                pass
+        delete_footage_store(path)
+        raise
 
 
 def is_temp_footage_path(path: Any) -> bool:
@@ -568,8 +592,11 @@ def decompress_footage_store_to_temp(source_path: str, writable: bool = False) -
         if frame_count <= 0:
             return None
         output_path = temp_path
+        # Build the returned store while temp_path is still owned by the
+        # finally block; only transfer ownership after success.
+        result = FootageStore(output_path, writable=writable)
         temp_path = None
-        return FootageStore(output_path, writable=writable)
+        return result
     except Exception:
         logger.debug("Failed to decompress footage store from %s", source_path, exc_info=True)
         return None
@@ -851,10 +878,10 @@ def encode_footage_snapshot(
     """Resize and compress a captured screenshot into the editor-footage format."""
     try:
         if capture_rect is None:
-            if hasattr(img, "size"):
-                capture_rect = (0, 0, img.size[0], img.size[1])
-            else:
+            if isinstance(img, np.ndarray):
                 capture_rect = (0, 0, img.shape[1], img.shape[0])
+            else:
+                capture_rect = (0, 0, img.size[0], img.size[1])
 
         fast = _encode_footage_cv2(img, cursor_position, capture_rect)
         if fast is not None:

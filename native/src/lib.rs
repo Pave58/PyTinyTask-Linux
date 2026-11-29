@@ -253,6 +253,10 @@ pub unsafe extern "C" fn pytinytask_build_cursor_index(
     if output.is_null() || (count > 0 && actions.is_null()) {
         return -1;
     }
+    // from_raw_parts requires a non-null pointer even for a zero length.
+    if count == 0 {
+        return 0;
+    }
     let source = slice::from_raw_parts(actions, count);
     let positions = slice::from_raw_parts_mut(output, count.saturating_mul(2));
     let mut cursor_x: Option<i64> = None;

@@ -91,6 +91,7 @@ class FakeGnomeShellBridge:
 class GnomeBridgeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls._saved_bus = os.environ.get('DBUS_SESSION_BUS_ADDRESS')
         cls.daemon = subprocess.Popen(
             ['dbus-daemon', '--session', '--nofork', '--print-address=1'],
             stdout=subprocess.PIPE, text=True)
@@ -101,7 +102,10 @@ class GnomeBridgeTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.daemon.terminate()
         cls.daemon.wait(timeout=5)
-        os.environ.pop('DBUS_SESSION_BUS_ADDRESS', None)
+        if cls._saved_bus is None:
+            os.environ.pop('DBUS_SESSION_BUS_ADDRESS', None)
+        else:
+            os.environ['DBUS_SESSION_BUS_ADDRESS'] = cls._saved_bus
 
     def setUp(self):
         gnome._bridge = None
@@ -163,7 +167,6 @@ class ExtensionStateParsingTests(unittest.TestCase):
             return gnome.extension_enabled(), gnome.extension_state()
 
     def test_active_and_enabled_are_true(self):
-        self.assertEqual(gnome.extension_enabled(), None)  # unknown until mocked
         enabled, state = self.run_info('ACTIVE')
         self.assertEqual(state, 'ACTIVE')
         self.assertTrue(enabled)

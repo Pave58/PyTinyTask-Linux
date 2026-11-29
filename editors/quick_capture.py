@@ -222,22 +222,37 @@ class QuickScreenPicker:
         # untouched capture (logical space, where image detection searches).
         view = screenshot if (sw, sh) == screenshot.size else screenshot.resize(
             (sw, sh), Image.Resampling.BILINEAR)
-        overlay = tk.Toplevel(self.parent)
-        self._overlay = overlay
-        overlay.overrideredirect(True)
-        overlay.geometry(f"{sw}x{sh}+{origin_x}+{origin_y}")
-        overlay.attributes("-topmost", True)
+        try:
+            overlay = tk.Toplevel(self.parent)
+            self._overlay = overlay
+            overlay.overrideredirect(True)
+            overlay.geometry(f"{sw}x{sh}+{origin_x}+{origin_y}")
+            overlay.attributes("-topmost", True)
 
-        canvas = tk.Canvas(overlay, width=sw, height=sh, highlightthickness=0, cursor="crosshair")
-        canvas.pack(fill="both", expand=True)
-        photo = ImageTk.PhotoImage(view)
-        canvas._bg_photo = photo
-        canvas.create_image(0, 0, anchor="nw", image=photo)
-        canvas.create_text(
-            sw // 2, 24,
-            text="Click to capture or drag a rectangle • Scroll resizes • Esc cancels",
-            fill="#f8fafc", font=("Noto Sans", 11, "bold"),
-        )
+            canvas = tk.Canvas(overlay, width=sw, height=sh, highlightthickness=0, cursor="crosshair")
+            canvas.pack(fill="both", expand=True)
+            photo = ImageTk.PhotoImage(view)
+            canvas._bg_photo = photo
+            canvas.create_image(0, 0, anchor="nw", image=photo)
+            canvas.create_text(
+                sw // 2, 24,
+                text="Click to capture or drag a rectangle • Scroll resizes • Esc cancels",
+                fill="#f8fafc", font=("Noto Sans", 11, "bold"),
+            )
+        except Exception:
+            # A half-built overlay has no Escape binding and the editor stays
+            # hidden: destroy it, restore the editor, then report the cancel.
+            logger.exception("QuickScreenPicker overlay setup failed")
+            try:
+                if self._overlay is not None:
+                    self._overlay.destroy()
+            except Exception:
+                pass
+            self._overlay = None
+            self._restore_parent()
+            if self.on_cancel:
+                self.on_cancel()
+            return
 
         def close_overlay():
             try:

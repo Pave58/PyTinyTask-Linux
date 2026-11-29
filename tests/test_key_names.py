@@ -11,7 +11,7 @@ class KeyNamesTests(unittest.TestCase):
 
     def test_format_key_display_prefers_vk_name_for_vk_placeholders(self):
         self.assertEqual(format_key_display({'key': '<vk:186>', 'vk': 0xBA}), ';')
-        self.assertEqual(format_key_display({'key': '<vk:174>', 'vk': 0xAE}), 'VOL+')
+        self.assertEqual(format_key_display({'key': '<vk:174>', 'vk': 0xAE}), 'VOL-')
 
     def test_format_key_display_compacts_large_key_names_for_timeline(self):
         self.assertEqual(format_key_display({'key': 'Key.backspace'}, max_chars=4), 'BKSP')

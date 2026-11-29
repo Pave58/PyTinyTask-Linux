@@ -101,8 +101,13 @@ _ROWS = [
     ("NEXTSONG", 163, 0xB0, 0x19, True), ("PLAYPAUSE", 164, 0xB3, 0x22, True),
     ("PREVIOUSSONG", 165, 0xB1, 0x10, True), ("STOPCD", 166, 0xB2, 0x24, True),
 ]
+# Scan code set 1: F13..F23 are 0x64..0x6E, but F24 is 0x76 (0x6F is unused).
+_F_KEY_SCAN = {
+    13: 0x64, 14: 0x65, 15: 0x66, 16: 0x67, 17: 0x68, 18: 0x69,
+    19: 0x6A, 20: 0x6B, 21: 0x6C, 22: 0x6D, 23: 0x6E, 24: 0x76,
+}
 for _n in range(13, 25):  # F13..F24 -> KEY_F13=183..KEY_F24=194
-    _ROWS.append((f"F{_n}", 183 + _n - 13, 0x7C + _n - 13, 0x64 + _n - 13 if _n <= 15 else 0, False))
+    _ROWS.append((f"F{_n}", 183 + _n - 13, 0x7C + _n - 13, _F_KEY_SCAN[_n], False))
 
 KEY_NAME_TO_CODE: Dict[str, int] = {row[0]: row[1] for row in _ROWS}
 CODE_TO_NAME: Dict[int, str] = {row[1]: row[0] for row in _ROWS}

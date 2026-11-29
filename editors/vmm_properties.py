@@ -1,8 +1,9 @@
 """Property panel rendering for VisualMacroMaker."""
 import tkinter as tk
 from tkinter import messagebox, filedialog, simpledialog
-import os
 import logging
+import math
+import os
 
 from core.action import Action, ALL_IMAGE_TYPES, ALL_VISION_TYPES
 from utils.key_names import format_key_display
@@ -443,15 +444,26 @@ class PropertiesMixin:
                         linked_release_idx = None
                         if hasattr(self, 'find_action_pairs'):
                             try:
-                                linked_release_idx = self.find_action_pairs().get(idx)
+                                pairs = self.find_action_pairs()
+                                if action.type == 'release':
+                                    # find_action_pairs() maps click -> release;
+                                    # for a release, look up its own click partner.
+                                    linked_release_idx = next(
+                                        (press_idx for press_idx, release_idx in pairs.items()
+                                         if release_idx == idx),
+                                        None,
+                                    )
+                                else:
+                                    linked_release_idx = pairs.get(idx)
                             except Exception:
                                 linked_release_idx = None
+                        partner_type = 'click' if action.type == 'release' else 'release'
                         action.data['button'] = b
                         if (linked_release_idx is not None
                                 and 0 <= linked_release_idx < len(self.actions)
-                                and self.actions[linked_release_idx].type == 'release'):
+                                and self.actions[linked_release_idx].type == partner_type):
                             self.actions[linked_release_idx].data['button'] = b
-                        elif linked_release_idx is None:
+                        elif linked_release_idx is None and action.type == 'click':
                             for i in range(idx + 1, len(self.actions)):
                                 candidate = self.actions[i]
                                 if (candidate.type == 'release'
@@ -737,6 +749,7 @@ class PropertiesMixin:
                     low, high = [max(0.2, min(3.0, float(part.strip()))) for part in value.split(',')]
                     action.data['scale_range'] = [min(low, high), max(low, high)]
                     action.data.setdefault('target', {})['scale_range'] = action.data['scale_range']
+                    target['scale_range'] = action.data['scale_range']
                     self.draw_path()
                 except (ValueError, TypeError):
                     pass
@@ -747,6 +760,7 @@ class PropertiesMixin:
                     steps = max(1, min(9, int(value)))
                     action.data['scale_steps'] = steps
                     action.data.setdefault('target', {})['scale_steps'] = steps
+                    target['scale_steps'] = steps
                     self.draw_path()
                 except (ValueError, TypeError):
                     pass
@@ -1772,7 +1786,12 @@ class PropertiesMixin:
         
         def update_time(val):
             try:
-                new_time = self._clamp_timestamp_value(val) if hasattr(self, '_clamp_timestamp_value') else max(0.0, float(val))
+                # An empty or malformed field must not be read as "move the
+                # action to 0.0"; _clamp_timestamp_value() would hide that.
+                parsed_time = float(str(val).strip())
+                if not math.isfinite(parsed_time):
+                    return
+                new_time = self._clamp_timestamp_value(parsed_time) if hasattr(self, '_clamp_timestamp_value') else max(0.0, parsed_time)
                 current_time = self._clamp_timestamp_value(action.timestamp) if hasattr(self, '_clamp_timestamp_value') else max(0.0, float(action.timestamp))
                 if abs(new_time - current_time) < 0.0005:
                     return
@@ -1971,11 +1990,8 @@ class PropertiesMixin:
         
         def apply_speed():
             multiplier = speed_var.get()
-            if multiplier <= 0 or multiplier == 1.0:
+            if not math.isfinite(multiplier) or multiplier <= 0 or multiplier == 1.0:
                 return
-            
-            selected_refs = self._get_selected_action_refs()
-            self.save_history()
             
             # Get time range of selected actions
             selected_actions = [self.actions[i] for i in self.selected_indices if i < len(self.actions)]
@@ -1984,12 +2000,30 @@ class PropertiesMixin:
             
             min_time = min(a.timestamp for a in selected_actions)
             
-            # Apply speed multiplier relative to first selected action
+            # Validate every result before touching history or the actions: an
+            # extreme multiplier can overflow the second timestamp to inf,
+            # which _clamp_timestamp_value would silently turn into 0.
+            new_timestamps = {}
             for idx in self.selected_indices:
                 if idx < len(self.actions):
                     action = self.actions[idx]
                     time_offset = action.timestamp - min_time
-                    action.timestamp = min_time + (time_offset / multiplier)
+                    new_time = min_time + (time_offset / multiplier)
+                    if not math.isfinite(new_time):
+                        if hasattr(self, 'show_status_message'):
+                            self.show_status_message(
+                                "Speed multiplier produces an invalid timestamp",
+                                level="warning",
+                            )
+                        return
+                    new_timestamps[idx] = new_time
+            
+            selected_refs = self._get_selected_action_refs()
+            self.save_history()
+            
+            # Apply speed multiplier relative to first selected action
+            for idx, new_time in new_timestamps.items():
+                self.actions[idx].timestamp = new_time
             
             self._sort_actions_by_timestamp(selected_refs)
             self.draw_path()

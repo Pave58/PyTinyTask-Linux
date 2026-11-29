@@ -174,8 +174,18 @@ def install_extension(enable: bool = True) -> Path:
     if enable:
         exe = shutil.which("gnome-extensions")
         if exe:
-            subprocess.run([exe, "enable", EXTENSION_UUID],
-                           capture_output=True, text=True, timeout=3.0, check=False)
+            # The copy already succeeded; a non-zero exit here only means the
+            # user must enable the extension manually after the next login.
+            try:
+                proc = subprocess.run([exe, "enable", EXTENSION_UUID],
+                                      capture_output=True, text=True, timeout=3.0, check=False)
+                if proc.returncode != 0:
+                    logger.warning(
+                        "Copied %s but 'gnome-extensions enable' failed (exit %s): %s",
+                        dst, proc.returncode, (proc.stderr or proc.stdout or "").strip(),
+                    )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                logger.warning("Copied %s but could not enable it: %s", dst, exc)
     return dst
 
 
@@ -336,8 +346,10 @@ class GnomeBridge:
                 pass
 
     def close(self) -> None:
-        self.stop_cursor_feed()
-        self.conn.close()
+        try:
+            self.stop_cursor_feed()
+        finally:
+            self.conn.close()
 
 
 class GnomeCursorTracker:
@@ -392,7 +404,9 @@ class GnomeCursorTracker:
                 return
             if self._on_pos in self.bridge.pos_callbacks:
                 self.bridge.pos_callbacks.remove(self._on_pos)
-        self.bridge.stop_cursor_feed()
+            # Stop the feed under the same lock acquire() uses to start it,
+            # otherwise a concurrent acquire could have its fresh feed torn down.
+            self.bridge.stop_cursor_feed()
 
     @property
     def running(self) -> bool:
@@ -509,18 +523,20 @@ def capture_setup_problem() -> Optional[str]:
 
     The caller decides whether this is a GNOME session at all.
     """
-    get_bridge()  # refreshes bridge_error() and the CaptureScreen probe
+    bridge = get_bridge()  # refreshes bridge_error() and the CaptureScreen probe
+    if bridge is None:
+        # _capture_supported can still hold its initial True from before the
+        # bridge was ever queried; absence of the bridge takes precedence.
+        return (
+            "Screen capture (footage and image search) needs the PyTinyTask GNOME Shell "
+            "extension. Open Desktop Setup to install or update it, then log out and back in."
+        )
     if capture_supported():
         return None
-    if _bridge is not None:
-        return (
-            "Screen capture (footage and image search) is paused until you log out and "
-            "back in: the PyTinyTask GNOME Shell extension was updated, but GNOME only "
-            "loads the new version at login."
-        )
     return (
-        "Screen capture (footage and image search) needs the PyTinyTask GNOME Shell "
-        "extension. Open Desktop Setup to install or update it, then log out and back in."
+        "Screen capture (footage and image search) is paused until you log out and "
+        "back in: the PyTinyTask GNOME Shell extension was updated, but GNOME only "
+        "loads the new version at login."
     )
 
 

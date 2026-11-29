@@ -92,6 +92,15 @@ def _canon(key):
     if isinstance(key, KeyCode):
         if key.char:
             return ("c", key.char.lower())
+        if key.vk:
+            # Numeric <N> shortcuts carry only a virtual key. Resolve special
+            # VKs to their Key identity and printable VKs to the character
+            # identity that layout events actually produce.
+            special = _VK_TO_KEY.get(key.vk)
+            if special is not None:
+                return _canon(special)
+            if 0x20 <= key.vk <= 0x7E:
+                return ("c", chr(key.vk).lower())
         return ("v", key.vk)
     return ("c", str(key).lower())
 
@@ -104,6 +113,7 @@ class _ThreadedListener:
         self._thread: Optional[threading.Thread] = None
         self._token: Optional[int] = None
         self._stopped = threading.Event()
+        self._ready = threading.Event()
         self.running = False
         self.daemon = True
 
@@ -115,10 +125,16 @@ class _ThreadedListener:
     def start(self):
         if self._thread:
             return
+        self._stopped.clear()
+        self._ready.clear()
         self.running = True
         self._thread = threading.Thread(target=self._loop, name=type(self).__name__, daemon=True)
         self._thread.start()
-        self._subscribe()
+        try:
+            self._subscribe()
+        finally:
+            # Ready means subscribed, not exited (pynput semantics).
+            self._ready.set()
 
     def _loop(self):
         while not self._stopped.is_set():
@@ -149,8 +165,8 @@ class _ThreadedListener:
             self._thread.join(timeout)
 
     def wait(self):
-        """Block until the listener worker exits, matching pynput's wait()."""
-        self.join()
+        """Block until the listener is subscribed and ready, matching pynput."""
+        self._ready.wait()
 
     def __enter__(self):
         self.start()
@@ -208,13 +224,33 @@ class GlobalHotKeys(_KeyboardListener):
     def __init__(self, hotkeys: Dict[str, Callable]):
         super().__init__()
         self._hot = []
+        self._down_physical: Dict[str, set] = {}
         for text, cb in hotkeys.items():
             keys = {_canon(k) for k in HotKey.parse(text)}
             self._hot.append((keys, cb, set()))
 
+    @staticmethod
+    def _physical(key):
+        if isinstance(key, Key):
+            # Keep left/right distinct so releasing one Ctrl does not clear
+            # the canonical Ctrl while the other side is still held.
+            return ("k", key.name)
+        if isinstance(key, KeyCode):
+            return ("v", key.vk) if key.vk else ("c", (key.char or "").lower())
+        return ("c", str(key).lower())
+
     def _handle(self, item):
         key, down = item
         canon = _canon(key)
+        physical = self._physical(key)
+        if down:
+            self._down_physical.setdefault(canon, set()).add(physical)
+        else:
+            held = self._down_physical.get(canon)
+            if held is not None:
+                held.discard(physical)
+                if not held:
+                    self._down_physical.pop(canon, None)
         for keys, cb, state in self._hot:
             if canon not in keys:
                 continue
@@ -226,7 +262,10 @@ class GlobalHotKeys(_KeyboardListener):
                     except Exception:
                         logger.debug("hotkey callback failed", exc_info=True)
             else:
-                state.discard(canon)
+                # Remove the canonical key only when no physical key that
+                # maps to it is still pressed (Ctrl left + Ctrl right).
+                if canon not in self._down_physical:
+                    state.discard(canon)
         return True
 
 
@@ -270,8 +309,19 @@ class _KeyboardController:
         if altgr and not hub.is_down(100):
             inj.key(100, True)
             pressed.append(100)
+        try:
+            inj.key(code, True)
+        except BaseException:
+            # Undo only the modifiers this call pressed; leave pre-existing
+            # ones held.
+            for mod in reversed(pressed):
+                try:
+                    inj.key(mod, False)
+                except Exception:
+                    pass
+            self._mods.pop(code, None)
+            raise
         self._mods[code] = tuple(pressed)
-        inj.key(code, True)
 
     def release(self, key):
         code, _s, _a = self._resolve(key)
@@ -316,28 +366,46 @@ class _MouseListener(_ThreadedListener):
         self.on_move, self.on_click, self.on_scroll = on_move, on_click, on_scroll
         self._tracker = None
         self._tracker_cb = None
+        self._tracker_lock = threading.Lock()
 
     def _subscribe(self):
-        self._token = get_hub().subscribe(self._on_event)
+        token = get_hub().subscribe(self._on_event)
+        self._token = token
+        if self._stopped.is_set():
+            get_hub().unsubscribe(token)
+            self._token = None
+            return
         tracker = compositor.get_tracker()
-        if tracker is not None:
-            try:
-                tracker.acquire(0.5)
-                self._tracker = tracker
-                if self.on_move:
-                    self._tracker_cb = lambda x, y, t: self._q.put(("move", x, y))
-                    tracker.listeners.append(self._tracker_cb)
-            except Exception:
-                logger.debug("mouse listener has no cursor feed", exc_info=True)
+        if tracker is None:
+            return
+        try:
+            tracker.acquire(0.5)
+        except Exception:
+            logger.debug("mouse listener has no cursor feed", exc_info=True)
+            return
+        with self._tracker_lock:
+            if self._stopped.is_set():
+                # stop() ran while acquire() was waiting; it could not see
+                # the tracker yet, so release it here.
+                tracker.release()
+                return
+            self._tracker = tracker
+            if self.on_move:
+                self._tracker_cb = lambda x, y, t: self._q.put(("move", x, y))
+                tracker.listeners.append(self._tracker_cb)
 
     def _unsubscribe(self):
         if self._token is not None:
             get_hub().unsubscribe(self._token)
-        if self._tracker is not None:
-            if self._tracker_cb in self._tracker.listeners:
-                self._tracker.listeners.remove(self._tracker_cb)
-            self._tracker.release()
+            self._token = None
+        with self._tracker_lock:
+            tracker, cb = self._tracker, self._tracker_cb
             self._tracker = None
+            self._tracker_cb = None
+        if tracker is not None:
+            if cb in tracker.listeners:
+                tracker.listeners.remove(cb)
+            tracker.release()
 
     def _pos(self):
         if self._tracker is not None and self._tracker.pos is not None:

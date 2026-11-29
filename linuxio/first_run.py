@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import shlex
 import shutil
@@ -12,6 +13,8 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 from . import compositor, gnome, system
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -173,6 +176,11 @@ def install_gnome_extension() -> Tuple[bool, str]:
             if gnome.extension_outdated():
                 gnome.install_extension(enable=True)
                 done = "GNOME extension updated."
+            elif gnome.extension_enabled() is False:
+                # The file is current but the extension is disabled; enabling
+                # it now is the only way it can load at the next login.
+                gnome.install_extension(enable=True)
+                done = "GNOME extension enabled."
             else:
                 # Already current on disk; the Shell just has not reloaded it.
                 done = "The GNOME extension is already up to date."
@@ -182,7 +190,12 @@ def install_gnome_extension() -> Tuple[bool, str]:
             )
         state = gnome.extension_state()
         dst = gnome.install_extension(enable=True)
-        if state == "INCOMPATIBLE" or gnome.extension_enabled() is False:
+        if gnome.extension_enabled() is False:
+            return True, (
+                f"Installed GNOME extension to {dst}, but it could not be enabled. "
+                "Log out and back in, then enable it from GNOME Extensions."
+            )
+        if state == "INCOMPATIBLE":
             return True, (
                 f"Installed GNOME extension to {dst}. "
                 "Log out and back in so GNOME Shell loads it, then reopen PyTinyTask."
@@ -195,6 +208,21 @@ def install_gnome_extension() -> Tuple[bool, str]:
         return False, f"Could not install GNOME extension: {exc}"
 
 
+def _desktop_exec_quote(path: str) -> str:
+    """Quote *path* as a single argument for a .desktop ``Exec`` field.
+
+    The Desktop Entry Specification requires double quotes and backslash
+    escapes — ``shlex.quote``'s single quotes are invalid there.
+    """
+    return '"' + (
+        path.replace('\\', '\\\\')
+        .replace('`', '\\`')
+        .replace('$', '\\$')
+        .replace('"', '\\"')
+        .replace('%', '%%')
+    ) + '"'
+
+
 def ensure_desktop_entry(exec_target: Optional[str] = None) -> Path:
     """Create or update the user's application menu entry."""
     dst = desktop_entry_path()
@@ -202,9 +230,9 @@ def ensure_desktop_entry(exec_target: Optional[str] = None) -> Path:
     if exec_target is None:
         appimage = os.environ.get("APPIMAGE")
         if appimage:
-            exec_target = shlex.quote(appimage)
+            exec_target = _desktop_exec_quote(appimage)
         else:
-            exec_target = shlex.quote(str(app_root_dir() / "pytinytask.sh"))
+            exec_target = _desktop_exec_quote(str(app_root_dir() / "pytinytask.sh"))
 
     content = (
         "[Desktop Entry]\n"
@@ -220,5 +248,9 @@ def ensure_desktop_entry(exec_target: Optional[str] = None) -> Path:
     dst.write_text(content, encoding="utf-8")
     updater = shutil.which("update-desktop-database")
     if updater:
-        subprocess.run([updater, str(dst.parent)], capture_output=True, timeout=3, check=False)
+        try:
+            subprocess.run([updater, str(dst.parent)], capture_output=True, timeout=3, check=False)
+        except subprocess.TimeoutExpired:
+            # The entry itself was written; refreshing the cache is best-effort.
+            logger.debug("update-desktop-database timed out; menu entry still created")
     return dst

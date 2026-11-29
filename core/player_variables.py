@@ -79,6 +79,11 @@ class VariablesMixin:
             except (ValueError, TypeError):
                 delta = 1
             current = self._get_variable(name, 0)
+            if not isinstance(current, (int, float)) or isinstance(current, bool):
+                logger.warning(
+                    f"Cannot increment variable '{name}': stored value {current!r} is not numeric"
+                )
+                return
             new_value = current + delta
             self._set_variable(name, new_value)
             logger.debug(f"Variable '{name}' = {new_value} (delta {delta:+d})")

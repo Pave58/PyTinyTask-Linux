@@ -881,7 +881,11 @@ class VisualMacroMaker(tk.Toplevel, TimelineMixin, CanvasMixin, PropertiesMixin,
 
         for class_tag, sequence, func_id in getattr(self, "_vmm_copy_class_bindings", []):
             try:
-                self.unbind_class(class_tag, sequence, func_id)
+                self.unbind_class(class_tag, sequence)
+            except Exception:
+                pass
+            try:
+                self.deletecommand(func_id)
             except Exception:
                 pass
         old_tag = getattr(self, "_vmm_copy_bindtag", None)
@@ -2187,7 +2191,11 @@ class VisualMacroMaker(tk.Toplevel, TimelineMixin, CanvasMixin, PropertiesMixin,
             return
         for class_tag, sequence, func_id in getattr(self, "_vmm_copy_class_bindings", []):
             try:
-                self.unbind_class(class_tag, sequence, func_id)
+                self.unbind_class(class_tag, sequence)
+            except Exception:
+                pass
+            try:
+                self.deletecommand(func_id)
             except Exception:
                 pass
         self._vmm_copy_class_bindings = []

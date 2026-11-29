@@ -190,6 +190,12 @@ class ImagePlayerMixin:
         self._anchor_offset = (found_x - orig_x, found_y - orig_y)
         self._anchor_scope = 'until_next'
         self._anchor_remaining = -1
+        # A new relative anchor replaces any range installed by an earlier
+        # vision_anchor; otherwise actions outside that old range keep
+        # receiving (0, 0) and lose the correction.
+        self._anchor_range_start_index = None
+        self._anchor_range_end_index = None
+        self._anchor_range_excluded_indices = set()
         logger.info(
             "%s relative mode: anchor offset set to %s (origin=(%s, %s))",
             method_name,
@@ -326,8 +332,14 @@ class ImagePlayerMixin:
                 if timeout > 0 and elapsed >= timeout:
                     break
 
-                if not self._wait_interruptibly(interval):
+                wait_time = interval
+                if timeout > 0:
+                    wait_time = min(interval, max(0.0, timeout - elapsed))
+                if not self._wait_interruptibly(wait_time):
                     return False, last_result
+                # Never start another capture after the deadline.
+                if timeout > 0 and time.monotonic() - start_time >= timeout:
+                    break
 
             if attempt < retry_count - 1:
                 if not self._wait_interruptibly(retry_delay):
@@ -1078,7 +1090,13 @@ class ImagePlayerMixin:
                 
                 if result is not None:
                     found_x, found_y, match_confidence = result
-                    
+
+                    # Re-check Stop before injecting: if the user pressed Stop
+                    # while the search was running, the key must not be sent.
+                    if self.stop_event.is_set():
+                        logger.info("image_key: stop requested during search; key not injected")
+                        break
+
                     self._set_relative_anchor_from_match(data, found_x, found_y, "image_key")
                     
                     logger.info(

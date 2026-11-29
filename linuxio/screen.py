@@ -29,6 +29,8 @@ _lock = threading.Lock()
 _monitors: List[dict] = []
 _monitors_at = 0.0
 _refreshing = False
+_detect_seq = 0
+_published_seq = 0
 
 
 def session_type() -> str:
@@ -101,20 +103,23 @@ def _parse_mutter_state(payload) -> List[dict]:
 
     active_modes = {}
     for monitor in monitors:
-        if not isinstance(monitor, list) or len(monitor) < 5:
+        # GetCurrentState returns each monitor as
+        # (identity(ssss), modes, properties).
+        if not isinstance(monitor, list) or len(monitor) < 2:
             continue
-        connector, properties = monitor[0], monitor[4]
-        if not isinstance(properties, dict):
+        identity, modes = monitor[0], monitor[1]
+        if not isinstance(identity, list) or not identity or not isinstance(modes, list):
             continue
-        for mode in properties.get("modes", []):
-            if not isinstance(mode, list) or len(mode) < 2 or not isinstance(mode[1], dict):
+        connector = identity[0]
+        for mode in modes:
+            # Mode tuple: (id, width, height, refresh, scale, scales, props)
+            if not isinstance(mode, list) or len(mode) < 7 or not isinstance(mode[6], dict):
                 continue
-            mode_properties = mode[1]
-            if mode_properties.get("is-current"):
-                active_modes[connector] = (
-                    int(mode_properties.get("width", 0)),
-                    int(mode_properties.get("height", 0)),
-                )
+            if mode[6].get("is-current"):
+                try:
+                    active_modes[connector] = (int(mode[1]), int(mode[2]))
+                except (TypeError, ValueError):
+                    pass
                 break
 
     out = []
@@ -146,19 +151,18 @@ def _from_mutter() -> List[dict]:
     if not is_wayland() or not _is_gnome_session():
         return []
     busctl = shutil.which("busctl")
-    if not busctl:
-        return []
-    try:
-        result = subprocess.run(
-            [busctl, "--user", "--json=short", "call", "org.gnome.Mutter.DisplayConfig",
-             "/org/gnome/Mutter/DisplayConfig", "org.gnome.Mutter.DisplayConfig", "GetCurrentState"],
-            capture_output=True, text=True, timeout=3.0, check=True,
-        )
-        parsed = _parse_mutter_state(json.loads(result.stdout))
-        if parsed:
-            return parsed
-    except Exception as exc:
-        logger.debug("Mutter monitor query failed: %s", exc)
+    if busctl:
+        try:
+            result = subprocess.run(
+                [busctl, "--user", "--json=short", "call", "org.gnome.Mutter.DisplayConfig",
+                 "/org/gnome/Mutter/DisplayConfig", "org.gnome.Mutter.DisplayConfig", "GetCurrentState"],
+                capture_output=True, text=True, timeout=3.0, check=True,
+            )
+            parsed = _parse_mutter_state(json.loads(result.stdout))
+            if parsed:
+                return parsed
+        except Exception as exc:
+            logger.debug("Mutter monitor query failed: %s", exc)
     from . import gnome
     bridge = gnome.get_bridge()
     if bridge is None:
@@ -300,6 +304,24 @@ def _detect() -> List[dict]:
     return [{"name": "fallback", "rect": (0, 0, 1920, 1080), "scale": 1.0}]
 
 
+def _begin_detection() -> int:
+    global _detect_seq
+    with _lock:
+        _detect_seq += 1
+        return _detect_seq
+
+
+def _publish_detection(found: List[dict], seq: int) -> None:
+    global _monitors, _monitors_at, _published_seq
+    with _lock:
+        # A detection started later already published; an older result must
+        # not overwrite the fresher geometry.
+        if seq < _published_seq:
+            return
+        _monitors, _monitors_at = found, time.monotonic()
+        _published_seq = seq
+
+
 def _refresh_async() -> None:
     global _refreshing
     with _lock:
@@ -308,27 +330,28 @@ def _refresh_async() -> None:
         _refreshing = True
 
     def work():
-        global _monitors, _monitors_at, _refreshing
+        global _refreshing
         try:
+            seq = _begin_detection()
             found = _detect()
-            with _lock:
-                _monitors, _monitors_at = found, time.monotonic()
+            _publish_detection(found, seq)
         finally:
-            _refreshing = False
+            with _lock:
+                _refreshing = False
 
     threading.Thread(target=work, name="MonitorRefresh", daemon=True).start()
 
 
 def get_monitors(refresh: bool = False) -> List[dict]:
-    global _monitors, _monitors_at
     with _lock:
         have = bool(_monitors)
         fresh = have and (time.monotonic() - _monitors_at) < _CACHE_TTL
     if refresh or not have:
+        seq = _begin_detection()
         found = _detect()
+        _publish_detection(found, seq)
         with _lock:
-            _monitors, _monitors_at = found, time.monotonic()
-        return list(found)
+            return list(_monitors)
     if not fresh:
         _refresh_async()
     with _lock:
@@ -353,7 +376,7 @@ def physical_scale() -> float:
 # ── screenshots ────────────────────────────────────────────────────────────
 _methods_tried: Dict[str, str] = {}
 _last_method: Optional[str] = None
-_last_frame = (0.0, None)  # (monotonic time, PIL image)
+_last_frame = (0.0, None, None)  # (monotonic time, PIL image, normalized virtual rect)
 _grab_lock = threading.Lock()
 _kwin_connection = None
 _kwin_connection_lock = threading.Lock()
@@ -720,7 +743,9 @@ def _failure_details() -> str:
 def _grab_full():
     global _last_method
     for name in _method_order():
-        if name != _last_method and _in_backoff(name):
+        # Backoff applies to every backend, including the last successful one:
+        # a portal that timed out must not be retried on every frame.
+        if _in_backoff(name):
             continue
         try:
             img = _IMPLS[name]()
@@ -742,8 +767,10 @@ def grab(bbox: Optional[Rect] = None, max_age: float = 0.0):
     with _grab_lock:
         now = time.monotonic()
         full = None
+        frame_rect = None
         if max_age > 0 and _last_frame[1] is not None and now - _last_frame[0] <= max_age:
             full = _last_frame[1]
+            frame_rect = _last_frame[2] if len(_last_frame) > 2 else None
         if full is None:
             full = _grab_full()
             if full is None:
@@ -769,14 +796,17 @@ def grab(bbox: Optional[Rect] = None, max_age: float = 0.0):
                 if details:
                     message += f" Tried: {details}"
                 raise RuntimeError(message)
-            left, top, right, bottom = get_virtual_screen_rect()
+            # Keep the geometry this frame was normalized to; the desktop
+            # origin may change while the frame is cached.
+            frame_rect = get_virtual_screen_rect()
+            left, top, right, bottom = frame_rect
             size = (right - left, bottom - top)
             if size[0] > 0 and size[1] > 0 and full.size != size:
                 full = full.resize(size, Image.Resampling.BILINEAR)
-            _last_frame = (time.monotonic(), full)
+            _last_frame = (time.monotonic(), full, frame_rect)
     if bbox is None:
         return full.copy()
-    left, top, _r, _b = get_virtual_screen_rect()
+    left, top, _r, _b = frame_rect or get_virtual_screen_rect()
     x0, y0, x1, y1 = (int(bbox[0]) - left, int(bbox[1]) - top, int(bbox[2]) - left, int(bbox[3]) - top)
     x0, y0 = max(0, x0), max(0, y0)
     x1, y1 = min(full.size[0], x1), min(full.size[1], y1)

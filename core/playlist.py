@@ -4,6 +4,7 @@ import json
 import logging
 import math
 import os
+import tempfile
 from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
@@ -17,7 +18,7 @@ def _coerce_int(value: Any, default: int, field_name: str) -> int:
 
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         logger.warning(f"Invalid integer value for {field_name}: {value!r}; using {default!r}")
         return default
 
@@ -30,7 +31,7 @@ def _coerce_float(value: Any, default: float, field_name: str) -> float:
 
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         logger.warning(f"Invalid float value for {field_name}: {value!r}; using {default!r}")
         return default
 
@@ -352,8 +353,24 @@ class Playlist:
         if not normalized_path:
             raise ValueError("Playlist filepath cannot be empty")
 
-        with open(normalized_path, 'w', encoding='utf-8') as f:
-            json.dump(self.to_dict(normalized_path), f, indent=2, ensure_ascii=False)
+        # Write to a temp file in the same directory and publish atomically so
+        # an interrupted save never destroys an existing playlist.
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                'w', encoding='utf-8', dir=os.path.dirname(normalized_path) or '.',
+                prefix='.pytinytask-playlist-', suffix='.tmp', delete=False,
+            ) as f:
+                tmp_path = f.name
+                json.dump(self.to_dict(normalized_path), f, indent=2, ensure_ascii=False)
+            os.replace(tmp_path, normalized_path)
+            tmp_path = None
+        finally:
+            if tmp_path is not None:
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
 
         self.filepath = normalized_path
         logger.info(f"Playlist saved: {normalized_path}")

@@ -38,6 +38,12 @@ class HubTests(unittest.TestCase):
         while len(self.events) < n and time.time() < end:
             time.sleep(0.01)
 
+    def wait_until(self, predicate, timeout=2.0):
+        end = time.time() + timeout
+        while not predicate() and time.time() < end:
+            time.sleep(0.01)
+        self.assertTrue(predicate(), 'condition not reached before timeout')
+
     def test_keys_buttons_and_repeat_filter(self):
         w = self.attach()
         os.write(w, ev(kc.EV_KEY, 30, 1) + SYN + ev(kc.EV_KEY, 30, 2) + ev(kc.EV_KEY, 30, 0) + SYN
@@ -130,9 +136,12 @@ class HubTests(unittest.TestCase):
         w2 = self.attach()
         os.write(w1, ev(kc.EV_KEY, 30, 1) + SYN)
         os.write(w2, ev(kc.EV_KEY, 30, 1) + SYN)
-        self.wait(1)
+        # select() does not guarantee device order: wait until both physical
+        # devices are known to hold the key before releasing one.
+        self.wait_until(lambda: len(self.hub._devices) == 2
+                        and all(30 in dev.down for dev in self.hub._devices.values()))
         os.write(w1, ev(kc.EV_KEY, 30, 0) + SYN)
-        time.sleep(0.05)
+        self.wait_until(lambda: any(30 not in dev.down for dev in self.hub._devices.values()))
         self.assertTrue(self.hub.is_down(30))
         self.assertEqual([(e.code, e.value) for e in self.events], [(30, 1)])
 
@@ -159,9 +168,10 @@ class HubTests(unittest.TestCase):
         w2 = self.attach()
         os.write(w1, ev(kc.EV_KEY, kc.BTN_LEFT, 1) + SYN)
         os.write(w2, ev(kc.EV_KEY, kc.BTN_LEFT, 1) + SYN)
-        self.wait(1)
+        self.wait_until(lambda: len(self.hub._devices) == 2
+                        and all(kc.BTN_LEFT in dev.buttons for dev in self.hub._devices.values()))
         os.write(w1, ev(kc.EV_KEY, kc.BTN_LEFT, 0) + SYN)
-        time.sleep(0.05)
+        self.wait_until(lambda: any(kc.BTN_LEFT not in dev.buttons for dev in self.hub._devices.values()))
         self.assertEqual([(event.kind, event.value) for event in self.events], [('button', 1)])
 
         os.write(w2, ev(kc.EV_KEY, kc.BTN_LEFT, 0) + SYN)

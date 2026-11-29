@@ -3,8 +3,10 @@ import json
 import os
 import sys
 import shutil
+import tempfile
 import types
 import unittest
+from unittest import mock
 
 
 TESTS_DIR = os.path.dirname(__file__)
@@ -36,6 +38,10 @@ _ensure_package('core', 'core')
 _ensure_package('editors', 'editors')
 _ensure_package('utils', 'utils')
 
+_STUB_MODULES = ('core.action', 'core.playlist_player', 'editors.playlist_editor',
+                 'utils.windows_utils', 'customtkinter', 'pynput', 'pynput.keyboard')
+_saved_stub_modules = {name: sys.modules.get(name) for name in _STUB_MODULES}
+
 if 'customtkinter' not in sys.modules:
     ctk_stub = types.ModuleType('customtkinter')
 
@@ -59,6 +65,11 @@ if 'pynput' not in sys.modules:
     sys.modules['pynput.keyboard'] = keyboard_stub
 
 core_stub = sys.modules['core']
+_MISSING = object()
+_saved_core_attrs = {
+    name: getattr(core_stub, name, _MISSING)
+    for name in ('Action', 'Recorder', 'Player')
+}
 core_stub.Action = object
 core_stub.Recorder = object
 core_stub.Player = object
@@ -76,6 +87,7 @@ playlist_player_stub.PlaylistPlayer = object
 sys.modules['core.playlist_player'] = playlist_player_stub
 
 editors_stub = sys.modules['editors']
+_saved_editors_attr = getattr(editors_stub, 'VisualMacroMaker', _MISSING)
 editors_stub.VisualMacroMaker = object
 
 playlist_editor_stub = types.ModuleType('editors.playlist_editor')
@@ -88,7 +100,34 @@ windows_utils_stub.get_scan_code = lambda vk: 0
 sys.modules['utils.windows_utils'] = windows_utils_stub
 
 
-ui_module = _load_module('ui.modern_tinytask_storage', os.path.join('ui', 'modern_tinytask.py'))
+def _restore_stubs():
+    """Undo the import stubs once the UI module has been loaded.
+
+    Leaving them installed would hide the real ``core.action.Action`` from
+    later test modules in the same process.
+    """
+    for name, module in _saved_stub_modules.items():
+        if module is None:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = module
+    for name, value in _saved_core_attrs.items():
+        if value is _MISSING:
+            if hasattr(core_stub, name):
+                delattr(core_stub, name)
+        else:
+            setattr(core_stub, name, value)
+    if _saved_editors_attr is _MISSING:
+        if hasattr(editors_stub, 'VisualMacroMaker'):
+            delattr(editors_stub, 'VisualMacroMaker')
+    else:
+        editors_stub.VisualMacroMaker = _saved_editors_attr
+
+
+try:
+    ui_module = _load_module('ui.modern_tinytask_storage', os.path.join('ui', 'modern_tinytask.py'))
+finally:
+    _restore_stubs()
 MACROS_DIR_NAME = ui_module.MACROS_DIR_NAME
 AUTOSAVES_DIR_NAME = ui_module.AUTOSAVES_DIR_NAME
 UNSAVED_RECORDING_PREFIX = ui_module.UNSAVED_RECORDING_PREFIX
@@ -130,13 +169,11 @@ class MacroStorageDirTests(unittest.TestCase):
         self.assertEqual(normalize_unsaved_recording_limit("2.5", default=7), 7)
 
     def test_get_app_base_dir_points_to_pytinytask_root(self):
-        base_dir = get_app_base_dir()
-
-        # The maintained copy intentionally lives in ``PyTinyTask-rework``;
-        # both the original checkout and this isolated worktree are valid
-        # application roots.
-        self.assertTrue(os.path.basename(base_dir).startswith('PyTinyTask'))
-        self.assertTrue(os.path.isdir(base_dir))
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {'PYTINYTASK_DATA_DIR': tmp}):
+                base_dir = get_app_base_dir()
+                self.assertEqual(os.path.abspath(base_dir), os.path.abspath(tmp))
+                self.assertTrue(os.path.isdir(base_dir))
 
     def test_get_macros_dir_uses_macros_folder_name(self):
         macros_dir = get_macros_dir()

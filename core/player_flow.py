@@ -119,6 +119,14 @@ class FlowControlMixin:
         
         current = self._get_variable(var_name, 0)  # From VariablesMixin
 
+        # Comparing a string variable against a numeric operand raises TypeError
+        # in Python 3; treat incomparable operands as "condition not met".
+        if isinstance(current, str) != isinstance(compare_value, str):
+            logger.debug(
+                f"Variable condition: {var_name}({current!r}) {operator} {compare_value!r} = False (incomparable types)"
+            )
+            return False
+
         ops = {
             '==': lambda a, b: a == b,
             '!=': lambda a, b: a != b,

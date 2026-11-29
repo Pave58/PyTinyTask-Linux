@@ -45,16 +45,24 @@ class XkbTests(unittest.TestCase):
 class ScreenTests(unittest.TestCase):
     def setUp(self):
         self._saved = (screen._monitors, screen._monitors_at, screen._IMPLS.copy(), screen._last_frame)
+        self._saved_backoff = dict(screen._backoff)
+        self._saved_capture = os.environ.get('PYTINYTASK_CAPTURE')
         os.environ['PYTINYTASK_CAPTURE'] = 'imagegrab'
         screen._monitors = [{'name': 't', 'rect': (0, 0, 800, 600), 'scale': 1.0}]
         screen._monitors_at = time.monotonic() + 1e6
         screen._last_frame = (0.0, None)
+        screen._backoff.clear()
 
     def tearDown(self):
         screen._monitors, screen._monitors_at, impls, screen._last_frame = self._saved
         screen._IMPLS.clear()
         screen._IMPLS.update(impls)
-        os.environ.pop('PYTINYTASK_CAPTURE', None)
+        screen._backoff.clear()
+        screen._backoff.update(self._saved_backoff)
+        if self._saved_capture is None:
+            os.environ.pop('PYTINYTASK_CAPTURE', None)
+        else:
+            os.environ['PYTINYTASK_CAPTURE'] = self._saved_capture
 
     def test_grab_resamples_to_logical_size_and_crops(self):
         from PIL import Image
@@ -87,18 +95,16 @@ class ScreenTests(unittest.TestCase):
         def pair(key, value):
             return {"type": "{sv}", "data": [key, value]}
 
-        monitor_props = atom("a{sv}", [
-            pair("modes", atom("a(s a{sv})", [
-                atom("(sa{sv})", ["mode-1", atom("a{sv}", [
-                    pair("width", atom("u", 2560)),
-                    pair("height", atom("u", 1440)),
-                    pair("is-current", atom("b", True)),
-                ])]),
-            ])),
+        # Real GetCurrentState mode tuple:
+        # (id, width, height, refresh, preferred_scale, scales, properties)
+        mode = atom("(siiddada{sv})", [
+            "mode-1", 2560, 1440, 60.0, 2.0, [1.0, 2.0],
+            atom("a{sv}", [pair("is-current", atom("b", True))]),
         ])
-        monitor = ["DP-1", "Vendor", "Panel", "Serial", monitor_props]
+        # Real monitor tuple: (identity(ssss), modes, properties)
+        monitor = [["DP-1", "Vendor", "Panel", "Serial"], [mode], atom("a{sv}", [])]
         logical = [-2560, 120, 2.0, 0, True, [["DP-1", "Vendor", "Panel", "Serial"]], {}]
-        payload = atom("(ua((ssss)a{sv})a(iiduba(ssss)a{sv})a{sv})", [
+        payload = atom("(ua((ssss)a(siiddada{sv})a{sv})a(iiduba(ssss)a{sv})a{sv})", [
             4, [monitor], [logical], {},
         ])
 
@@ -259,13 +265,19 @@ class InjectorTests(unittest.TestCase):
 
         inj._main.emit = block_after_press
         press_thread = threading.Thread(target=lambda: inj.key(30, True), daemon=True)
-        close_thread = threading.Thread(
-            target=lambda: (inj.close(), close_finished.set()), daemon=True
-        )
+        close_started = threading.Event()
+
+        def close_worker():
+            close_started.set()
+            inj.close()
+            close_finished.set()
+
+        close_thread = threading.Thread(target=close_worker, daemon=True)
         press_thread.start()
         try:
             self.assertTrue(command_written.wait(1.0))
             close_thread.start()
+            self.assertTrue(close_started.wait(1.0), 'close() thread did not start')
             time.sleep(0.03)
             self.assertFalse(close_finished.is_set())
         finally:

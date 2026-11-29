@@ -555,7 +555,7 @@ def blocks_from_actions(actions: Sequence[Action]) -> List[BlockNode]:
                     "button": act.data.get("button", "left"),
                     "click_offset_x": int(act.data.get("click_offset_x", 0) or 0),
                     "click_offset_y": int(act.data.get("click_offset_y", 0) or 0),
-                    "hold_duration": float(act.data.get("hold_duration", 0.05) or 0.05),
+                    "hold_duration": float(act.data.get("hold_duration", 0.05)) if act.data.get("hold_duration") is not None else 0.05,
                     "timeout": float(raw_timeout) if raw_timeout is not None else 5.0,
                     "on_timeout": act.data.get("on_timeout", "continue"),
                 })
@@ -580,7 +580,7 @@ def blocks_from_actions(actions: Sequence[Action]) -> List[BlockNode]:
                 raw_timeout = act.data.get("timeout")
                 params.update({
                     "key": act.data.get("key", ""),
-                    "hold_duration": float(act.data.get("hold_duration", 0.05) or 0.05),
+                    "hold_duration": float(act.data.get("hold_duration", 0.05)) if act.data.get("hold_duration") is not None else 0.05,
                     "timeout": float(raw_timeout) if raw_timeout is not None else 5.0,
                     "on_timeout": act.data.get("on_timeout", "continue"),
                 })

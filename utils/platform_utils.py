@@ -70,13 +70,11 @@ def clamp_point_to_monitor_rects(
         if left <= point_x < right and top <= point_y < bottom:
             return point_x, point_y
 
-    horizontal_matches = [rect for rect in valid_rects if rect[0] <= point_x < rect[2]]
-    vertical_matches = [rect for rect in valid_rects if rect[1] <= point_y < rect[3]]
-    candidates = horizontal_matches or vertical_matches or valid_rects
-
+    # Compare the clamped distance against every valid monitor: restricting to
+    # the ones aligned on one axis can miss the truly nearest one on the other.
     best_point = None
     best_score = None
-    for rect in candidates:
+    for rect in valid_rects:
         clamped_x, clamped_y = _clamp_point_to_rect(point_x, point_y, rect)
         dx = point_x - clamped_x
         dy = point_y - clamped_y

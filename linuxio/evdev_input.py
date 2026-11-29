@@ -49,9 +49,12 @@ def _bits(fd: int, ev_type: int, size: int = 96) -> Set[int]:
 
 
 class _Device:
-    def __init__(self, fd: int, path: str, name: str, keyboard: bool, pointer: bool, hires: bool):
+    def __init__(self, fd: int, path: str, name: str, keyboard: bool, pointer: bool, hires: bool,
+                 hires_axes: Optional[Set[int]] = None):
         self.fd, self.path, self.name = fd, path, name
         self.keyboard, self.pointer, self.hires = keyboard, pointer, hires
+        # Scroll axes with high-resolution support: 0 = horizontal, 1 = vertical.
+        self.hires_axes = set(hires_axes) if hires_axes is not None else ({0, 1} if hires else set())
         self.dx = self.dy = 0
         self.wheel_acc = [0, 0]  # h, v in 1/120 notches
         self.wheel_lo = [0, 0]
@@ -116,7 +119,14 @@ class InputHub:
                 self._next_token += 1
                 self._subs[token] = callback
                 pressed = set(self._down)
-            on_snapshot(pressed)
+            try:
+                on_snapshot(pressed)
+            except BaseException:
+                # The caller never receives the token, so remove the
+                # subscription here instead of leaking it.
+                with self._lock:
+                    self._subs.pop(token, None)
+                raise
             return token
 
     def unsubscribe(self, token: int) -> None:
@@ -195,6 +205,13 @@ class InputHub:
                 self._wake_r, self._wake_w = os.pipe()
                 os.set_blocking(self._wake_r, False)
                 self._sel.register(self._wake_r, selectors.EVENT_READ, None)
+                # FDs added before start() (tests) are already in _devices;
+                # register them now that a selector exists.
+                for dev in list(self._devices.values()):
+                    try:
+                        self._sel.register(dev.fd, selectors.EVENT_READ, dev)
+                    except (KeyError, ValueError):
+                        pass
             self._scan()
             with self._lock:
                 self._thread = threading.Thread(target=self._run, name="EvdevHub", daemon=True)
@@ -328,7 +345,13 @@ class InputHub:
             if not (is_keyboard or is_pointer):
                 os.close(fd)
                 return None
-            dev = _Device(fd, path, name, is_keyboard, is_pointer, kc.REL_WHEEL_HI_RES in rel)
+            hires_axes = set()
+            if kc.REL_HWHEEL_HI_RES in rel:
+                hires_axes.add(0)
+            if kc.REL_WHEEL_HI_RES in rel:
+                hires_axes.add(1)
+            dev = _Device(fd, path, name, is_keyboard, is_pointer,
+                          kc.REL_WHEEL_HI_RES in rel, hires_axes)
             try:
                 fcntl.ioctl(fd, EVIOCSCLOCKID, CLOCK_MONOTONIC.to_bytes(4, "little"))
             except OSError:
@@ -478,8 +501,10 @@ class InputHub:
                 self._emit(ev)
             hx = hy = 0
             for i in (0, 1):
-                if dev.hires:
-                    n, dev.wheel_acc[i] = int(dev.wheel_acc[i] / 120), dev.wheel_acc[i] % 120 if dev.wheel_acc[i] >= 0 else -((-dev.wheel_acc[i]) % 120)
+                if i in dev.hires_axes:
+                    acc = dev.wheel_acc[i]
+                    n = int(acc / 120)
+                    dev.wheel_acc[i] = acc % 120 if acc >= 0 else -((-acc) % 120)
                 else:
                     n, dev.wheel_lo[i] = dev.wheel_lo[i], 0
                     dev.wheel_acc[i] = 0

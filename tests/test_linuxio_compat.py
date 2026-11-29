@@ -8,6 +8,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')
 
 from linuxio import compat, keycodes as kc, system
 from linuxio.evdev_input import HubEvent, InputHub
+from linuxio.xkb import KeyboardLayout
 from tests.test_linuxio_xkb_screen_uinput import make_injector
 
 
@@ -15,6 +16,12 @@ class CompatTests(unittest.TestCase):
     def setUp(self):
         self.hub = InputHub(device_glob='/nonexistent*')
         p = mock.patch.object(compat, 'get_hub', lambda: self.hub)
+        p.start()
+        self.addCleanup(p.stop)
+        us_layout = KeyboardLayout('pc105', 'us', '', '')
+        if not us_layout.available:
+            self.skipTest('libxkbcommon/xkb data not available')
+        p = mock.patch.object(compat, 'get_layout', lambda: us_layout)
         p.start()
         self.addCleanup(p.stop)
         self.addCleanup(self.hub.stop)
@@ -55,11 +62,16 @@ class CompatTests(unittest.TestCase):
         self.assertEqual(len(got), 1)
         self.assertFalse(listener.running)
 
-    def test_listener_wait_blocks_until_worker_stops(self):
+    def test_listener_wait_returns_when_ready(self):
         listener = compat.keyboard.Listener()
         listener.start()
-        listener.stop()
+        self.addCleanup(listener.stop)
+        # pynput's wait() means "subscribed and ready", not "worker exited".
         listener.wait()
+        self.assertTrue(listener.running)
+        self.assertTrue(listener._thread.is_alive())
+        listener.stop()
+        listener.join(timeout=1.0)
         self.assertFalse(listener._thread.is_alive())
 
     def test_global_hotkeys_with_modifiers(self):
@@ -105,6 +117,12 @@ class CompatTests(unittest.TestCase):
     def test_hotkey_parser_rejects_garbage(self):
         with self.assertRaises(ValueError):
             compat.keyboard.HotKey.parse('<nonsense>')
+
+    def test_numeric_hotkey_matches_layout_character_events(self):
+        # <65> is VK 'A'; events for the physical A key carry char='a'.
+        hot = compat.keyboard.GlobalHotKeys({'<65>': lambda: None})
+        parsed = hot._hot[0][0]
+        self.assertEqual(parsed, {compat._canon(compat.keyboard.KeyCode(vk=65, char='a'))})
 
 
 if __name__ == '__main__':

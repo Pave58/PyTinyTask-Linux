@@ -119,7 +119,7 @@ class SetupAssistantDialog(ctk.CTkToplevel):
                 state = gnome.extension_state()
                 if not status.gnome_extension_installed:
                     label = "GNOME Shell bridge: Not installed"
-                elif status.gnome_bridge_active and not status.gnome_capture_supported:
+                elif status.gnome_bridge_active and not status.gnome_capture_supported and not status.gnome_extension_outdated:
                     # Loaded and answering, but from a previous session's
                     # extension.js: GNOME reports ACTIVE, capture is missing.
                     label = "GNOME Shell bridge: Update installed — log out and back in to activate it"
@@ -136,8 +136,14 @@ class SetupAssistantDialog(ctk.CTkToplevel):
                 self.lbl_gnome_status.configure(text=label, text_color="#F5B041")
                 # The file on disk is already current: reinstalling changes
                 # nothing, so the button says what actually has to happen
-                # instead of offering a no-op update.
-                relogin_only = status.gnome_bridge_active and not status.gnome_capture_supported
+                # instead of offering a no-op update. An outdated on-disk
+                # extension must be updated first; logging out alone would
+                # reload the same stale file.
+                relogin_only = (
+                    status.gnome_bridge_active
+                    and not status.gnome_capture_supported
+                    and not status.gnome_extension_outdated
+                )
                 self.btn_gnome.configure(
                     state="normal",
                     text="Log out to activate" if relogin_only else (
@@ -161,7 +167,12 @@ class SetupAssistantDialog(ctk.CTkToplevel):
         self.lbl_feedback.configure(text="Working...", text_color="#90C2FF")
 
         def worker():
-            ok, msg = fn()
+            try:
+                ok, msg = fn()
+            except Exception as exc:
+                # fn() may fail before its internal try (e.g. mkdtemp in
+                # first_run). Always schedule completion so _busy is released.
+                ok, msg = False, f"Setup failed: {exc}"
             try:
                 self.after(0, lambda: self._finish_async(ok, msg))
             except tk.TclError:

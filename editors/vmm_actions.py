@@ -146,15 +146,14 @@ class ActionCreationMixin:
             if candidate.type != target_type:
                 continue
 
-            if fallback_idx is None:
-                fallback_idx = candidate_idx
-
             if current_key and candidate.data.get('key') == current_key:
                 return candidate_idx
             if current_vk and candidate.data.get('vk') == current_vk:
                 return candidate_idx
 
-        return fallback_idx
+        # Never pair with an unrelated release/press: editing the fallback
+        # would silently change a different key.
+        return None
 
     def _apply_key_to_action_pair(self, idx, display_key):
         """Apply selected key to action and its linked press/release partner."""
@@ -166,9 +165,11 @@ class ActionCreationMixin:
             return None
 
         storage_key = self._display_key_to_storage_key(display_key)
-        action.data['key'] = storage_key
-
+        # Resolve the partner with the OLD key identity before changing the
+        # press; otherwise a press a/b/release b/release a sequence would pair
+        # the edited press with the wrong release.
         linked_idx = self._find_linked_key_action_index(idx)
+        action.data['key'] = storage_key
         if linked_idx is not None:
             self.actions[linked_idx].data['key'] = storage_key
 
@@ -521,11 +522,18 @@ class ActionCreationMixin:
                                 client_x=release_x, client_y=release_y)
             new_actions.append(new_release)
             
-            # Wait a moment then clean up and redraw
-            self.after(500, lambda: [
-                self.canvas.delete("temp_drag_marker"),
-                self._finalize_inserted_actions(new_actions)
-            ])
+            # Insert together with the history entry so Undo/Save cannot run
+            # before the drag exists. Only the marker removal is animated.
+            self._finalize_inserted_actions(new_actions)
+
+            def _clear_drag_marker():
+                try:
+                    if self.canvas.winfo_exists():
+                        self.canvas.delete("temp_drag_marker")
+                except (tk.TclError, AttributeError):
+                    pass
+
+            self.after(500, _clear_drag_marker)
             
             # Reset drag state
             self.drag_start_pos = None

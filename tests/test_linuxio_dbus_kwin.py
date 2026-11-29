@@ -18,6 +18,7 @@ HAVE_DAEMON = shutil.which('dbus-daemon') is not None
 class DBusTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls._saved_bus = os.environ.get('DBUS_SESSION_BUS_ADDRESS')
         cls.daemon = subprocess.Popen(
             ['dbus-daemon', '--session', '--nofork', '--print-address=1'],
             stdout=subprocess.PIPE, text=True)
@@ -28,7 +29,10 @@ class DBusTestCase(unittest.TestCase):
     def tearDownClass(cls):
         cls.daemon.terminate()
         cls.daemon.wait(timeout=5)
-        os.environ.pop('DBUS_SESSION_BUS_ADDRESS', None)
+        if cls._saved_bus is None:
+            os.environ.pop('DBUS_SESSION_BUS_ADDRESS', None)
+        else:
+            os.environ['DBUS_SESSION_BUS_ADDRESS'] = cls._saved_bus
 
 
 class MiniDBusTests(DBusTestCase):

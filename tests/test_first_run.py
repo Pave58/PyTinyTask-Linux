@@ -70,7 +70,7 @@ class FirstRunTests(unittest.TestCase):
                 dst = first_run.ensure_desktop_entry()
                 self.assertTrue(dst.is_file())
                 text = dst.read_text(encoding='utf-8')
-                self.assertIn('Exec=/home/user/PyTinyTask-x86_64.AppImage', text)
+                self.assertIn('Exec="/home/user/PyTinyTask-x86_64.AppImage"', text)
                 self.assertIn('StartupWMClass=PyTinyTask', text)
 
     def test_check_setup_status_reports_needed_items(self):

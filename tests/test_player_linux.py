@@ -81,12 +81,21 @@ class PlayerLinuxTests(unittest.TestCase):
         player.playing = True
         self.assertTrue(player.pause())
         result = []
-        with mock.patch('core.player.time.time', side_effect=AssertionError('wall clock used')):
+        entered_pause = threading.Event()
+        real_sleep = time.sleep
+
+        def sleep_and_signal(delay):
+            entered_pause.set()
+            real_sleep(delay)
+
+        with mock.patch('core.player.time.sleep', side_effect=sleep_and_signal), \
+             mock.patch('core.player.time.time', side_effect=AssertionError('wall clock used')):
             worker = threading.Thread(target=lambda: result.append(player._wait_for_runtime(0)))
             worker.start()
-            time.sleep(0.04)
-        self.assertTrue(player.resume())
-        worker.join(1.0)
+            self.assertTrue(entered_pause.wait(1.0), 'worker did not enter the pause branch')
+            real_sleep(0.04)
+            self.assertTrue(player.resume())
+            worker.join(1.0)
         player.playing = False
         self.assertFalse(worker.is_alive())
         self.assertTrue(result[0][0])

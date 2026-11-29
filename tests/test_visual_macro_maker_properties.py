@@ -1922,8 +1922,12 @@ class VisualMacroMakerPropertyHelperTests(unittest.TestCase):
         ]
         editor.selected_indices = [0, 1]
 
-        editor._start_canvas_action_drag(100, 100)
-        changed = editor._apply_canvas_action_drag(105, 98)
+        with mock.patch(
+            'editors.vmm_canvas.get_monitor_rects',
+            return_value=[(0, 0, 200, 200)],
+        ):
+            editor._start_canvas_action_drag(100, 100)
+            changed = editor._apply_canvas_action_drag(105, 98)
 
         self.assertTrue(changed)
         self.assertEqual(editor.actions[0].data['x'], 15)

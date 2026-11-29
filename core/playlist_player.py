@@ -418,8 +418,8 @@ class PlaylistPlayer:
                             pass
 
                     if entry.delay_after > 0 and self.running and i < len(playlist.entries) - 1:
-                        delay_end = time.time() + entry.delay_after
-                        while time.time() < delay_end and self.running:
+                        delay_end = time.monotonic() + entry.delay_after
+                        while time.monotonic() < delay_end and self.running:
                             if not self._pause_event.is_set():
                                 self._pause_event.wait()
                             time.sleep(0.05)
@@ -498,6 +498,17 @@ class PlaylistPlayer:
                 'invalid_json',
                 'error',
                 f"Entry {entry_index + 1} '{entry_name}' contains invalid JSON: {e}",
+                resolved_path,
+            )) from e
+        except UnicodeDecodeError as e:
+            # A file with invalid UTF-8 must fail only this entry, not the
+            # whole playlist run.
+            raise PlaylistEntryLoadError(self._build_entry_event(
+                entry_index,
+                entry,
+                'invalid_json',
+                'error',
+                f"Entry {entry_index + 1} '{entry_name}' is not valid UTF-8: {e}",
                 resolved_path,
             )) from e
         except OSError as e:

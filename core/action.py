@@ -73,7 +73,7 @@ def _clean_text(value: Any) -> str:
 def _coerce_int(value: Any, default: int) -> int:
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -82,7 +82,7 @@ def _coerce_float(value: Any, default: float) -> float:
         number = float(value)
         if math.isfinite(number):
             return number
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         pass
     return default
 
@@ -148,13 +148,13 @@ def _normalize_hold_duration(data: Dict[str, Any], default: float = 0.05) -> flo
 def _normalize_vision_target(data: Dict[str, Any], default_confidence: float = 0.88) -> Dict[str, Any]:
     target = data.get('target') if isinstance(data.get('target'), dict) else {}
     method = _clean_text(target.get('method', data.get('method', 'template'))).lower() or 'template'
-    confidence = get_image_match_confidence(
-        {
-            'confidence': target.get('confidence', data.get('confidence', default_confidence)),
-            'threshold': target.get('threshold', data.get('threshold', default_confidence)),
-        },
-        default=default_confidence,
-    )
+    # Only inject the default after consulting the aliases: a target with just
+    # threshold=0.95 must not silently fall back to 0.88.
+    confidence_source = {
+        'confidence': target.get('confidence', data.get('confidence')),
+        'threshold': target.get('threshold', data.get('threshold')),
+    }
+    confidence = get_image_match_confidence(confidence_source, default=default_confidence)
 
     return {
         'name': _clean_text(target.get('name', data.get('target_name', ''))),
@@ -634,6 +634,17 @@ def _append_template_issue(issues: List[str], prefix: str, template_path: Any):
 
 
 def _append_vision_target_issues(issues: List[str], prefix: str, data: Dict[str, Any]):
+    raw_targets = data.get('image_targets')
+    group = [t for t in raw_targets if isinstance(t, dict)] if isinstance(raw_targets, list) else []
+    if group:
+        # A vision_if group replaces the singular target; validate each
+        # member and keep the singular validation as a fallback only.
+        for target_index, image_target in enumerate(group, 1):
+            _append_vision_target_issues(
+                issues, f"{prefix} image target #{target_index}", {'target': image_target}
+            )
+        return
+
     target = data.get('target') if isinstance(data.get('target'), dict) else data
     _append_template_issue(issues, prefix, target.get('template_path', data.get('template_path', '')))
 
@@ -874,11 +885,6 @@ def collect_action_validation_issues(actions: Iterable[Action]) -> List[str]:
                         issues.append(f"{prefix} has an incomplete {block_name} block range")
                     if start_index >= 0 and start_index <= index:
                         issues.append(f"{prefix} {block_name} block must follow the IF action")
-                image_targets = data.get('image_targets', [])
-                if isinstance(image_targets, list):
-                    for target_index, image_target in enumerate(image_targets, 1):
-                        if isinstance(image_target, dict):
-                            _append_vision_target_issues(issues, f"{prefix} image target #{target_index}", {'target': image_target})
                 has_block = any(
                     _normalize_action_index(data.get(f'{block_name}_block_start_index', -1)) >= 0
                     or _normalize_action_timestamp(data.get(f'{block_name}_block_start_timestamp')) is not None

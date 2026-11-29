@@ -71,6 +71,9 @@ class PathModeMixin:
         self.path_active_screen_rect = None
         self._path_track_after_id = None
         self._path_last_toggle_at = 0.0
+        # Register Follow as the active tool so switching modes cancels its
+        # pending after() callback instead of leaving it appending points.
+        self._active_tool_mode_name = "path_follow"
         try:
             self.canvas.focus_set()
         except Exception:
@@ -103,7 +106,7 @@ class PathModeMixin:
         if not self.path_recording:
             # Start recording
             self.path_recording = True
-            self.path_start_time = time.time()
+            self.path_start_time = time.monotonic()
             self.path_points = []
             self.path_active_screen_rect = None
             try:
@@ -158,7 +161,7 @@ class PathModeMixin:
         real_x, real_y = self._clamp_path_point_to_screen(real_x, real_y)
         
         # Record point with timestamp (deduplicate stationary samples)
-        elapsed = time.time() - self.path_start_time
+        elapsed = time.monotonic() - self.path_start_time
         if not self.path_points or (self.path_points[-1][0], self.path_points[-1][1]) != (real_x, real_y):
             self.path_points.append((real_x, real_y, elapsed))
             screen_x = int(real_x * self.zoom + self.pan_x)
@@ -212,6 +215,8 @@ class PathModeMixin:
         self.path_mode_type = None
         self.path_recording = False
         self.path_active_screen_rect = None
+        if hasattr(self, 'restore_default_canvas_primary_click_handler'):
+            self.restore_default_canvas_primary_click_handler()
         
         # Update display
         self.draw_path()
@@ -316,10 +321,11 @@ class PathModeMixin:
         
         self.save_history()
         
+        path_delay = self.preset_path_delay.get() if hasattr(self, 'preset_path_delay') else 0.5
         base_time = (
-            self._preferred_insert_timestamp(0.5)
+            self._preferred_insert_timestamp(path_delay)
             if hasattr(self, '_preferred_insert_timestamp')
-            else max((max(0.0, action.timestamp) for action in self.actions), default=0.0) + 0.5
+            else max((max(0.0, action.timestamp) for action in self.actions), default=0.0) + path_delay
         )
         
         # Calculate time intervals between points using preset

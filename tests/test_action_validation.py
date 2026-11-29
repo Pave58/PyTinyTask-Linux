@@ -1,7 +1,6 @@
 import os
 import sys
 import unittest
-import importlib.util
 
 
 TESTS_DIR = os.path.dirname(__file__)
@@ -10,21 +9,16 @@ if PROJECT_DIR not in sys.path:
     sys.path.insert(0, PROJECT_DIR)
 
 
-def _load_module(module_name, relative_path):
-    module_path = os.path.join(PROJECT_DIR, relative_path)
-    spec = importlib.util.spec_from_file_location(module_name, module_path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[module_name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-action_module = _load_module('core.action_validation', os.path.join('core', 'action.py'))
-Action = action_module.Action
-collect_action_validation_issues = action_module.collect_action_validation_issues
-deserialize_actions_payload = action_module.deserialize_actions_payload
-relative_mouse_path = action_module.relative_mouse_path
-from core.macro_format import MACRO_FORMAT, MACRO_SCHEMA_VERSION
+# Import the real module (same identity as core.blocks' Action), not a
+# separately loaded copy: isinstance() checks in the validator must match
+# actions produced by compile_blocks_to_actions().
+from core.action import (  # noqa: E402
+    Action,
+    collect_action_validation_issues,
+    deserialize_actions_payload,
+    relative_mouse_path,
+)
+from core.macro_format import MACRO_FORMAT, MACRO_SCHEMA_VERSION  # noqa: E402
 
 
 class TestActionValidation(unittest.TestCase):
@@ -218,6 +212,42 @@ class TestVisionIfTimeoutRoundTrip(unittest.TestCase):
         actions = compile_blocks_to_actions([node])
         blocks = blocks_from_actions(actions)
         self.assertEqual(blocks[0].params.get("timeout"), 30.0)
+
+    def test_vision_if_group_validation_ignores_missing_singular_template(self):
+        act = Action(
+            'vision_if',
+            0.0,
+            image_targets=[
+                {'template_path': 'templates/a.png', 'confidence': 0.9},
+                {'template_path': 'templates/b.png', 'confidence': 0.85},
+            ],
+            then_block_start_index=1,
+            then_block_end_index=1,
+            else_block_start_index=2,
+            else_block_end_index=2,
+        )
+        then_act = Action('move', 0.1, x=10, y=10)
+        else_act = Action('move', 0.2, x=20, y=20)
+        issues = collect_action_validation_issues([act, then_act, else_act])
+        # Group targets are validated individually; singular target is not required.
+        self.assertEqual(len(issues), 2)
+        self.assertTrue(all('image target #' in issue for issue in issues))
+
+    def test_action_threshold_alias_validated_as_confidence(self):
+        actions, errors, _ = deserialize_actions_payload({
+            'format': MACRO_FORMAT,
+            'version': MACRO_SCHEMA_VERSION,
+            'actions': [{
+                'type': 'image_click',
+                'timestamp': 0.0,
+                'data': {
+                    'template_path': 'templates/a.png',
+                    'threshold': 0.77,
+                },
+            }],
+        })
+        self.assertEqual(errors, [])
+        self.assertEqual(actions[0].data['confidence'], 0.77)
 
 
 if __name__ == '__main__':

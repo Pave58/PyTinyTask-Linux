@@ -1,9 +1,11 @@
 import io
 import os
+import select
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -23,14 +25,38 @@ class GNOMECaptureTests(unittest.TestCase):
         cls.daemon = subprocess.Popen(
             ['dbus-daemon', '--session', '--nofork', '--print-address=1'],
             stdout=subprocess.PIPE, text=True)
-        cls.address = cls.daemon.stdout.readline().strip()
+        # Register cleanup before reading: a failed preparation must not leak
+        # the daemon or hang the whole test run.
+        cls.addClassCleanup(cls._stop_daemon)
+        cls.address = cls._read_address(cls.daemon)
+        if not cls.address:
+            raise unittest.SkipTest('dbus-daemon did not publish an address')
         cls.tmp = tempfile.mkdtemp(prefix='pytinytask-gnome-capture-')
+        cls.addClassCleanup(shutil.rmtree, cls.tmp, ignore_errors=True)
+
+    @staticmethod
+    def _read_address(proc, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            remaining = max(0.0, deadline - time.monotonic())
+            ready, _, _ = select.select([proc.stdout], [], [], remaining)
+            if not ready:
+                break
+            line = proc.stdout.readline()
+            if line:
+                return line.strip()
+            break
+        return ''
 
     @classmethod
-    def tearDownClass(cls):
-        cls.daemon.terminate()
-        cls.daemon.wait(timeout=5)
-        shutil.rmtree(cls.tmp, ignore_errors=True)
+    def _stop_daemon(cls):
+        if cls.daemon.poll() is None:
+            cls.daemon.terminate()
+            try:
+                cls.daemon.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                cls.daemon.kill()
+                cls.daemon.wait()
 
     def setUp(self):
         self._bus = os.environ.get('DBUS_SESSION_BUS_ADDRESS')
@@ -38,6 +64,8 @@ class GNOMECaptureTests(unittest.TestCase):
         self._impls = screen._IMPLS.copy()
         self._method = screen._last_method
         self._tmp_path = screen._tmp_path
+        self._methods = dict(screen._methods_tried)
+        screen._methods_tried.clear()
         # Keep every screenshot inside the test directory so leaks are visible.
         screen._tmp_path = lambda ext='.png': os.path.join(self.tmp, 'shot' + ext)
 
@@ -50,6 +78,8 @@ class GNOMECaptureTests(unittest.TestCase):
         screen._IMPLS.update(self._impls)
         screen._last_method = self._method
         screen._tmp_path = self._tmp_path
+        screen._methods_tried.clear()
+        screen._methods_tried.update(self._methods)
 
     def _serve_shell(self, reply):
         """Export a fake ``org.gnome.Shell.Screenshot`` and record its calls."""
@@ -120,7 +150,7 @@ class GNOMECaptureTests(unittest.TestCase):
         with mock.patch.object(gnome_mod.GnomeBridge, 'capture_screen',
                                return_value=None):
             self.assertIsNone(screen._grab_gnome_bridge())
-        self.assertIn('gnome_bridge', screen._methods_tried)
+        self.assertIn('bridge capture failed', screen._methods_tried['gnome_bridge'])
 
     def test_gnome_shell_capture_disables_flash_and_cleans_up(self):
         from PIL import Image

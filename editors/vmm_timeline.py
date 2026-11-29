@@ -262,8 +262,8 @@ class TimelineMixin:
             bool(aggregate_movement),
             int(viewport["left_px"]),
             int(viewport["track_width"]),
-            round(float(viewport["view_start"]), 6),
-            round(float(viewport["visible_duration"]), 6),
+            float(viewport["view_start"]),
+            float(viewport["visible_duration"]),
         )
 
     def _timeline_get_render_plan(self, viewport, aggregate_movement):
@@ -312,7 +312,6 @@ class TimelineMixin:
         bucket[action.type] = max(0, bucket.get(action.type, 0) - 1)
 
     def _timeline_selection_threshold(self):
-        viewport = self._timeline_get_viewport() if viewport is None else viewport
         return max(18, min(56, int(28 / max(self.timeline_zoom, 0.5))))
 
     def _timeline_action_hit_center_y(self, action, lane_divider_y, movement_y=None):
@@ -587,7 +586,10 @@ class TimelineMixin:
 
         height = max(1, timeline_canvas.winfo_height())
         scrub_time = max(0.0, float(getattr(self, 'footage_scrub_time', 0.0) or 0.0))
-        scrub_x = self._footage_scrub_time_to_x(scrub_time, viewport)
+        # The guide is drawn on the timeline canvas, so it must use the
+        # timeline's own time -> x mapping (the footage bar has a different
+        # left edge). The footage bar keeps using _footage_scrub_time_to_x.
+        scrub_x = self._timeline_time_to_canvas_x(scrub_time)
         timeline_canvas.create_line(
             scrub_x,
             0,
@@ -814,7 +816,7 @@ class TimelineMixin:
                 )
 
         # Draw time markers with better spacing
-        marker_interval = self.calculate_time_interval(visible_time)
+        marker_interval = self.calculate_time_interval(visible_time, width)
         first_marker = max(0.0, int(view_start / marker_interval) * marker_interval)
         if first_marker > view_start:
             first_marker -= marker_interval
@@ -1353,11 +1355,16 @@ class TimelineMixin:
         data = action.data if isinstance(action.data, dict) else {}
         target = data.get('target') if isinstance(data.get('target'), dict) else {}
         path = target.get('template_path') or data.get('template_path') or ''
-        conf = float(target.get('confidence', data.get('confidence', 0.88)) or 0.88)
+        # "or 0.88" would rewrite a legitimate confidence of 0.0; only fall
+        # back when the value is missing/None.
+        conf = target.get('confidence', data.get('confidence'))
+        conf = float(conf) if conf is not None else 0.88
         targets = data.get('image_targets') if isinstance(data.get('image_targets'), list) else []
         if not path and targets and isinstance(targets[0], dict):
             path = targets[0].get('template_path', '')
-            conf = float(targets[0].get('confidence', conf) or conf)
+            t_conf = targets[0].get('confidence')
+            if t_conf is not None:
+                conf = float(t_conf)
         name = os.path.basename(path) if path else 'no image'
         extra_count = max(0, len(targets) - 1)
         logic_op = 'AND' if str(data.get('image_logic', 'any')).lower() == 'all' else 'OR'
@@ -1691,20 +1698,33 @@ class TimelineMixin:
             points.append(cy + r * math.sin(angle))
         return points
     
-    def calculate_time_interval(self, visible_time):
-        """Calculate appropriate time interval for markers"""
+    def calculate_time_interval(self, visible_time, track_width=None):
+        """Calculate appropriate time interval for markers.
+
+        The interval is also scaled by the visible duration so a very large
+        Time value cannot make the redraw emit an unbounded number of canvas
+        items.
+        """
         if visible_time < 1:
-            return 0.1  # 100ms
+            interval = 0.1  # 100ms
         elif visible_time < 5:
-            return 0.5  # 500ms
+            interval = 0.5  # 500ms
         elif visible_time < 10:
-            return 1.0  # 1s
+            interval = 1.0  # 1s
         elif visible_time < 30:
-            return 2.0  # 2s
+            interval = 2.0  # 2s
         elif visible_time < 60:
-            return 5.0  # 5s
+            interval = 5.0  # 5s
         else:
-            return 10.0  # 10s
+            interval = 10.0  # 10s
+
+        if track_width is not None and track_width > 60:
+            max_markers = max(2, min(120, int(track_width / 60)))
+        else:
+            max_markers = 120
+        if visible_time > 0:
+            interval = max(interval, visible_time / max_markers)
+        return interval
     
     def timeline_click(self, event):
         """Click on timeline to select action and prepare for drag"""
@@ -1769,8 +1789,14 @@ class TimelineMixin:
         closest_idx = self._timeline_find_action_at_x(event.x, viewport, threshold_px=self._timeline_selection_threshold(), canvas_y=event.y)
         if closest_idx is None:
             # Click is too far from any action - start drag-to-select
+            canvas_height = self.timeline_canvas.winfo_height()
+            metrics = self._timeline_band_metrics(canvas_height)
             self.timeline_selecting = True
             self.timeline_selection_start_x = event.x
+            self.timeline_selection_band = (
+                metrics["select_zone_y"] + 2,
+                metrics["focus_zone_y"] - 2,
+            )
             self.selected_indices = []
             self.draw_path()
             self.refresh_properties_panel()
