@@ -1,0 +1,308 @@
+diff --git a/backend/wayland/backend.c b/backend/wayland/backend.c
+index ff95a7b..ceaaff4 100644
+--- a/backend/wayland/backend.c
++++ b/backend/wayland/backend.c
+@@ -29,6 +29,8 @@
+ #include "xdg-shell-client-protocol.h"
+ #include "tablet-v2-client-protocol.h"
+ #include "relative-pointer-unstable-v1-client-protocol.h"
++#include "pointer-constraints-unstable-v1-client-protocol.h"
++#include "pointer-warp-v1-client-protocol.h"
+ #include "viewporter-client-protocol.h"
+ 
+ struct wlr_wl_linux_dmabuf_feedback_v1 {
+@@ -393,6 +395,12 @@ static void registry_global(void *data, struct wl_registry *registry,
+ 	} else if (strcmp(iface, zwp_relative_pointer_manager_v1_interface.name) == 0) {
+ 		wl->zwp_relative_pointer_manager_v1 = wl_registry_bind(registry, name,
+ 			&zwp_relative_pointer_manager_v1_interface, 1);
++	} else if (strcmp(iface, zwp_pointer_constraints_v1_interface.name) == 0) {
++		wl->zwp_pointer_constraints_v1 = wl_registry_bind(registry, name,
++			&zwp_pointer_constraints_v1_interface, 1);
++	} else if (strcmp(iface, wp_pointer_warp_v1_interface.name) == 0) {
++		wl->wp_pointer_warp_v1 = wl_registry_bind(registry, name,
++			&wp_pointer_warp_v1_interface, 1);
+ 	} else if (strcmp(iface, wl_drm_interface.name) == 0) {
+ 		wl->legacy_drm = wl_registry_bind(registry, name, &wl_drm_interface, 1);
+ 		wl_drm_add_listener(wl->legacy_drm, &legacy_drm_listener, wl);
+@@ -543,6 +551,12 @@ static void backend_destroy(struct wlr_backend *backend) {
+ 	if (wl->zwp_relative_pointer_manager_v1) {
+ 		zwp_relative_pointer_manager_v1_destroy(wl->zwp_relative_pointer_manager_v1);
+ 	}
++	if (wl->zwp_pointer_constraints_v1) {
++		zwp_pointer_constraints_v1_destroy(wl->zwp_pointer_constraints_v1);
++	}
++	if (wl->wp_pointer_warp_v1) {
++		wp_pointer_warp_v1_destroy(wl->wp_pointer_warp_v1);
++	}
+ 	if (wl->subcompositor) {
+ 		wl_subcompositor_destroy(wl->subcompositor);
+ 	}
+diff --git a/backend/wayland/pointer.c b/backend/wayland/pointer.c
+index b61e32c..d969c8b 100644
+--- a/backend/wayland/pointer.c
++++ b/backend/wayland/pointer.c
+@@ -1,12 +1,16 @@
+ #include <assert.h>
+ #include <stdlib.h>
+ #include <wayland-client-protocol.h>
++#include <wlr/backend/multi.h>
++#include <wlr/backend/wayland.h>
+ #include <wlr/interfaces/wlr_pointer.h>
+ #include <wlr/util/log.h>
+ 
+ #include "backend/wayland.h"
+ 
+ #include "pointer-gestures-unstable-v1-client-protocol.h"
++#include "pointer-constraints-unstable-v1-client-protocol.h"
++#include "pointer-warp-v1-client-protocol.h"
+ #include "relative-pointer-unstable-v1-client-protocol.h"
+ 
+ static struct wlr_wl_pointer *output_get_pointer(struct wlr_wl_output *output,
+@@ -422,6 +426,162 @@ static const struct zwp_relative_pointer_v1_listener relative_pointer_listener =
+ 	.relative_motion = relative_pointer_handle_relative_motion,
+ };
+ 
++static void locked_pointer_handle_locked(void *data,
++		struct zwp_locked_pointer_v1 *locked_pointer) {
++	struct wlr_wl_seat *seat = data;
++	wlr_log(WLR_DEBUG, "Host compositor locked pointer for seat '%s'", seat->name);
++}
++
++static void locked_pointer_handle_unlocked(void *data,
++		struct zwp_locked_pointer_v1 *locked_pointer) {
++	struct wlr_wl_seat *seat = data;
++	wlr_log(WLR_DEBUG, "Host compositor unlocked pointer for seat '%s'", seat->name);
++	zwp_locked_pointer_v1_destroy(seat->locked_pointer);
++	seat->locked_pointer = NULL;
++}
++
++static const struct zwp_locked_pointer_v1_listener locked_pointer_listener = {
++	.locked = locked_pointer_handle_locked,
++	.unlocked = locked_pointer_handle_unlocked,
++};
++
++void set_seat_pointer_locked(struct wlr_wl_seat *seat, bool locked,
++		double surface_x, double surface_y) {
++	if (!locked) {
++		if (seat->locked_pointer != NULL) {
++			zwp_locked_pointer_v1_destroy(seat->locked_pointer);
++			seat->locked_pointer = NULL;
++		}
++		return;
++	}
++
++	if (seat->locked_pointer != NULL || seat->wl_pointer == NULL ||
++			seat->active_pointer == NULL || seat->backend->zwp_pointer_constraints_v1 == NULL) {
++		return;
++	}
++
++	struct wlr_wl_output *output = seat->active_pointer->output;
++	if (output == NULL || output->enter_serial == 0 || output->surface == NULL) {
++		return;
++	}
++
++	if (seat->backend->wp_pointer_warp_v1 != NULL) {
++		wp_pointer_warp_v1_warp_pointer(seat->backend->wp_pointer_warp_v1,
++			output->surface, seat->wl_pointer,
++			wl_fixed_from_double(surface_x), wl_fixed_from_double(surface_y),
++			output->enter_serial);
++		wlr_log(WLR_INFO, "Requested host pointer warp for seat '%s' to %.2f,%.2f",
++			seat->name, surface_x, surface_y);
++	} else {
++		wlr_log(WLR_INFO, "Host compositor has no pointer-warp-v1; locking current position for seat '%s'",
++			seat->name);
++	}
++	seat->locked_pointer = zwp_pointer_constraints_v1_lock_pointer(
++		seat->backend->zwp_pointer_constraints_v1, output->surface,
++		seat->wl_pointer, NULL, ZWP_POINTER_CONSTRAINTS_V1_LIFETIME_PERSISTENT);
++	if (seat->locked_pointer == NULL) {
++		wlr_log(WLR_ERROR, "Could not request host pointer lock for seat '%s'", seat->name);
++		return;
++	}
++	zwp_locked_pointer_v1_add_listener(seat->locked_pointer,
++		&locked_pointer_listener, seat);
++}
++
++struct pointer_lock_request {
++	bool locked;
++	double surface_x, surface_y;
++};
++
++struct pointer_position_request {
++	double surface_x, surface_y;
++	bool sent;
++};
++
++static bool set_seat_pointer_position(struct wlr_wl_seat *seat,
++		double surface_x, double surface_y) {
++	if (seat->wl_pointer == NULL || seat->active_pointer == NULL ||
++			seat->backend->wp_pointer_warp_v1 == NULL) {
++		return false;
++	}
++
++	struct wlr_wl_output *output = seat->active_pointer->output;
++	if (output == NULL || output->enter_serial == 0 || output->surface == NULL) {
++		return false;
++	}
++
++	wp_pointer_warp_v1_warp_pointer(seat->backend->wp_pointer_warp_v1,
++		output->surface, seat->wl_pointer,
++		wl_fixed_from_double(surface_x), wl_fixed_from_double(surface_y),
++		output->enter_serial);
++	return true;
++}
++
++static void backend_warp_pointer(struct wlr_backend *backend, void *data) {
++	struct pointer_position_request *request = data;
++	if (backend == NULL || request->sent) {
++		return;
++	}
++	if (wlr_backend_is_multi(backend)) {
++		wlr_multi_for_each_backend(backend, backend_warp_pointer, data);
++		return;
++	}
++	if (!wlr_backend_is_wl(backend)) {
++		return;
++	}
++
++	struct wlr_wl_backend *wl = get_wl_backend_from_backend(backend);
++	struct wlr_wl_seat *seat;
++	wl_list_for_each(seat, &wl->seats, link) {
++		request->sent = set_seat_pointer_position(seat,
++			request->surface_x, request->surface_y);
++		if (request->sent) {
++			return;
++		}
++	}
++}
++
++bool wlr_wl_backend_warp_pointer(struct wlr_backend *backend,
++		double surface_x, double surface_y) {
++	struct pointer_position_request request = {
++		.surface_x = surface_x,
++		.surface_y = surface_y,
++		.sent = false,
++	};
++	backend_warp_pointer(backend, &request);
++	return request.sent;
++}
++
++static void backend_set_pointer_locked(struct wlr_backend *backend, void *data) {
++	struct pointer_lock_request *request = data;
++	if (backend == NULL) {
++		return;
++	}
++	if (wlr_backend_is_multi(backend)) {
++		wlr_multi_for_each_backend(backend, backend_set_pointer_locked, data);
++		return;
++	}
++	if (!wlr_backend_is_wl(backend)) {
++		return;
++	}
++
++	struct wlr_wl_backend *wl = get_wl_backend_from_backend(backend);
++	struct wlr_wl_seat *seat;
++	wl_list_for_each(seat, &wl->seats, link) {
++		set_seat_pointer_locked(seat, request->locked,
++			request->surface_x, request->surface_y);
++	}
++}
++
++void wlr_wl_backend_set_pointer_locked(struct wlr_backend *backend, bool locked,
++		double surface_x, double surface_y) {
++	struct pointer_lock_request request = {
++		.locked = locked,
++		.surface_x = surface_x,
++		.surface_y = surface_y,
++	};
++	backend_set_pointer_locked(backend, &request);
++}
++
+ const struct wlr_pointer_impl wl_pointer_impl = {
+ 	.name = "wl-pointer",
+ };
+@@ -530,6 +690,7 @@ void init_seat_pointer(struct wlr_wl_seat *seat) {
+ 
+ void finish_seat_pointer(struct wlr_wl_seat *seat) {
+ 	assert(seat->wl_pointer);
++	set_seat_pointer_locked(seat, false, 0, 0);
+ 
+ 	wl_pointer_release(seat->wl_pointer);
+ 
+diff --git a/include/backend/wayland.h b/include/backend/wayland.h
+index e24eb9f..0a575fe 100644
+--- a/include/backend/wayland.h
++++ b/include/backend/wayland.h
+@@ -45,6 +45,8 @@ struct wlr_wl_backend {
+ 	struct wp_linux_drm_syncobj_manager_v1 *drm_syncobj_manager_v1;
+ 	struct wl_list drm_syncobj_timelines; // wlr_wl_drm_syncobj_timeline.link
+ 	struct zwp_relative_pointer_manager_v1 *zwp_relative_pointer_manager_v1;
++	struct zwp_pointer_constraints_v1 *zwp_pointer_constraints_v1;
++	struct wp_pointer_warp_v1 *wp_pointer_warp_v1;
+ 	struct wl_list seats; // wlr_wl_seat.link
+ 	struct zwp_tablet_manager_v2 *tablet_manager;
+ 	struct wlr_drm_format_set shm_formats;
+@@ -172,6 +174,7 @@ struct wlr_wl_seat {
+ 	struct zwp_pointer_gesture_pinch_v1 *gesture_pinch;
+ 	struct zwp_pointer_gesture_hold_v1 *gesture_hold;
+ 	struct zwp_relative_pointer_v1 *relative_pointer;
++	struct zwp_locked_pointer_v1 *locked_pointer;
+ 
+ 	struct wl_touch *wl_touch;
+ 	struct wlr_touch wlr_touch;
+@@ -197,6 +200,8 @@ void init_seat_keyboard(struct wlr_wl_seat *seat);
+ 
+ void init_seat_pointer(struct wlr_wl_seat *seat);
+ void finish_seat_pointer(struct wlr_wl_seat *seat);
++void set_seat_pointer_locked(struct wlr_wl_seat *seat, bool locked,
++		double surface_x, double surface_y);
+ void create_pointer(struct wlr_wl_seat *seat, struct wlr_wl_output *output);
+ 
+ void init_seat_touch(struct wlr_wl_seat *seat);
+diff --git a/include/wlr/backend/wayland.h b/include/wlr/backend/wayland.h
+index c732de6..ac3c048 100644
+--- a/include/wlr/backend/wayland.h
++++ b/include/wlr/backend/wayland.h
+@@ -68,6 +68,20 @@ void wlr_wl_output_set_title(struct wlr_output *output, const char *title);
+  */
+ void wlr_wl_output_set_app_id(struct wlr_output *output, const char *app_id);
+ 
++/**
++ * Forward an active pointer lock from a nested compositor to its parent
++ * Wayland compositor. This is a no-op for non-Wayland backends.
++ */
++void wlr_wl_backend_set_pointer_locked(struct wlr_backend *backend, bool locked,
++		double surface_x, double surface_y);
++
++/**
++ * Forward a pointer position from a nested compositor to its parent
++ * Wayland compositor. Returns true when a warp request was sent.
++ */
++bool wlr_wl_backend_warp_pointer(struct wlr_backend *backend,
++		double surface_x, double surface_y);
++
+ /**
+  * Returns the remote struct wl_surface used by the Wayland output.
+  */
+diff --git a/protocol/meson.build b/protocol/meson.build
+index 2a04a03..fde2113 100644
+--- a/protocol/meson.build
++++ b/protocol/meson.build
+@@ -49,6 +49,7 @@ protocols = {
+ 	'idle-inhibit-unstable-v1': wl_protocol_dir / 'unstable/idle-inhibit/idle-inhibit-unstable-v1.xml',
+ 	'keyboard-shortcuts-inhibit-unstable-v1': wl_protocol_dir / 'unstable/keyboard-shortcuts-inhibit/keyboard-shortcuts-inhibit-unstable-v1.xml',
+ 	'pointer-constraints-unstable-v1': wl_protocol_dir / 'unstable/pointer-constraints/pointer-constraints-unstable-v1.xml',
++	'pointer-warp-v1': wl_protocol_dir / 'staging/pointer-warp/pointer-warp-v1.xml',
+ 	'pointer-gestures-unstable-v1': wl_protocol_dir / 'unstable/pointer-gestures/pointer-gestures-unstable-v1.xml',
+ 	'primary-selection-unstable-v1': wl_protocol_dir / 'unstable/primary-selection/primary-selection-unstable-v1.xml',
+ 	'relative-pointer-unstable-v1': wl_protocol_dir / 'unstable/relative-pointer/relative-pointer-unstable-v1.xml',
+@@ -102,6 +103,9 @@ foreach name, path : protocols
+ 		command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@'],
+ 		build_by_default: false,
+ 	)
++	if name == 'pointer-constraints-unstable-v1' or name == 'pointer-warp-v1'
++		wlr_files += client_header
++	endif
+ 
+ 	protocols_code += { name: code }
+ 	protocols_server_header += { name: server_header }

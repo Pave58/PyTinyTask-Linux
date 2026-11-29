@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=PyTinyTask
+Comment=Macro recorder and player
+Exec="@APP_DIR@/pytinytask.sh"
+Icon=input-mouse
+Terminal=false
+Categories=Utility;
+StartupWMClass=pytinytask

@@ -1,0 +1,160 @@
+diff --git a/include/sway/input/cursor.h b/include/sway/input/cursor.h
+index 527d035..b006aec 100644
+--- a/include/sway/input/cursor.h
++++ b/include/sway/input/cursor.h
+@@ -34,6 +34,9 @@ struct sway_cursor {
+ 	struct wlr_pointer_constraint_v1 *active_constraint;
+ 	pixman_region32_t confine; // invalid if active_constraint == NULL
+ 	bool active_confine_requires_warp;
++	bool locked_cursor_forced;
++	bool host_cursor_warp_valid;
++	double host_cursor_warp_x, host_cursor_warp_y;
+ 
+ 	struct wl_listener hold_begin;
+ 	struct wl_listener hold_end;
+diff --git a/sway/input/cursor.c b/sway/input/cursor.c
+index 1fd57ec..2b57d0f 100644
+--- a/sway/input/cursor.c
++++ b/sway/input/cursor.c
+@@ -6,8 +6,11 @@
+ #include <time.h>
+ #include <strings.h>
+ #include <wlr/types/wlr_cursor.h>
++#include <wlr/backend/wayland.h>
+ #include <wlr/types/wlr_cursor_shape_v1.h>
++#include <wlr/types/wlr_output_layout.h>
+ #include <wlr/types/wlr_pointer.h>
++#include <wlr/interfaces/wlr_pointer.h>
+ #include <wlr/types/wlr_relative_pointer_v1.h>
+ #include <wlr/types/wlr_touch.h>
+ #include <wlr/types/wlr_tablet_v2.h>
+@@ -293,6 +296,38 @@ void cursor_unhide(struct sway_cursor *cursor) {
+ 	wl_event_source_timer_update(cursor->hide_source, cursor_get_timeout(cursor));
+ }
+ 
++static bool cursor_host_surface_position(struct sway_cursor *cursor,
++		double *surface_x, double *surface_y) {
++	struct wlr_output *output = wlr_output_layout_output_at(root->output_layout,
++		cursor->cursor->x, cursor->cursor->y);
++	if (output == NULL) {
++		return false;
++	}
++	*surface_x = cursor->cursor->x;
++	*surface_y = cursor->cursor->y;
++	wlr_output_layout_output_coords(root->output_layout, output,
++		surface_x, surface_y);
++	return true;
++}
++
++static void cursor_forward_host_position(struct sway_cursor *cursor,
++		bool force) {
++	double surface_x, surface_y;
++	if (!cursor_host_surface_position(cursor, &surface_x, &surface_y)) {
++		return;
++	}
++	if (!force && cursor->host_cursor_warp_valid &&
++			fabs(surface_x - cursor->host_cursor_warp_x) <= 0.01 &&
++			fabs(surface_y - cursor->host_cursor_warp_y) <= 0.01) {
++	return;
++	}
++	if (wlr_wl_backend_warp_pointer(server.backend, surface_x, surface_y)) {
++		cursor->host_cursor_warp_x = surface_x;
++		cursor->host_cursor_warp_y = surface_y;
++		cursor->host_cursor_warp_valid = true;
++	}
++}
++
+ void pointer_motion(struct sway_cursor *cursor, uint32_t time_msec,
+ 		struct wlr_input_device *device, double dx, double dy,
+ 		double dx_unaccel, double dy_unaccel) {
+@@ -324,6 +359,18 @@ void pointer_motion(struct sway_cursor *cursor, uint32_t time_msec,
+ 
+ 	wlr_cursor_move(cursor->cursor, device, dx, dy);
+ 
++	/* A nested Wayland compositor draws its cursor in the parent compositor.
++	 * Mirror virtual-pointer motion so playback moves the real desktop cursor.
++	 * Hardware pointer events already come from the parent and must not echo. */
++	struct wlr_pointer *pointer = device->type == WLR_INPUT_DEVICE_POINTER ?
++		wlr_pointer_from_input_device(device) : NULL;
++	if (pointer && pointer->impl && pointer->impl->name &&
++			strcmp(pointer->impl->name, "virtual-pointer") == 0 &&
++			!(cursor->active_constraint &&
++			cursor->active_constraint->type == WLR_POINTER_CONSTRAINT_V1_LOCKED)) {
++		cursor_forward_host_position(cursor, false);
++	}
++
+ 	seatop_pointer_motion(cursor->seat, time_msec);
+ }
+ 
+@@ -874,6 +921,16 @@ static void handle_request_pointer_set_cursor(struct wl_listener *listener,
+ 		return;
+ 	}
+ 	struct wlr_seat_pointer_request_set_cursor_event *event = data;
++	if (cursor->active_constraint &&
++			cursor->active_constraint->type == WLR_POINTER_CONSTRAINT_V1_LOCKED &&
++			event->surface == NULL) {
++		/* Keep the single compositor cursor visible at the locked position. */
++		if (cursor->image == NULL && cursor->image_surface == NULL) {
++			sway_log(SWAY_INFO, "Keeping the compositor cursor visible during pointer lock");
++			cursor_set_image(cursor, "default", event->seat_client->client);
++		}
++		return;
++	}
+ 
+ 	struct wl_client *focused_client = NULL;
+ 	struct wlr_surface *focused_surface =
+@@ -1306,6 +1363,15 @@ void handle_constraint_destroy(struct wl_listener *listener, void *data) {
+ 
+ 	if (cursor->active_constraint == constraint) {
+ 		warp_to_constraint_cursor_hint(cursor);
++		if (constraint->type == WLR_POINTER_CONSTRAINT_V1_LOCKED) {
++			wlr_wl_backend_set_pointer_locked(server.backend, false, 0, 0);
++			cursor->host_cursor_warp_valid = false;
++			cursor_forward_host_position(cursor, true);
++			if (cursor->locked_cursor_forced) {
++				cursor->locked_cursor_forced = false;
++				cursor_set_image(cursor, NULL, NULL);
++			}
++		}
+ 
+ 		if (cursor->constraint_commit.link.next != NULL) {
+ 			wl_list_remove(&cursor->constraint_commit.link);
+@@ -1361,10 +1427,18 @@ void sway_cursor_constrain(struct sway_cursor *cursor,
+ 		wlr_pointer_constraint_v1_send_deactivated(
+ 			cursor->active_constraint);
+ 	}
++	if (cursor->active_constraint && cursor->active_constraint->type == WLR_POINTER_CONSTRAINT_V1_LOCKED) {
++		wlr_wl_backend_set_pointer_locked(server.backend, false, 0, 0);
++		cursor->host_cursor_warp_valid = false;
++	}
+ 
+ 	cursor->active_constraint = constraint;
+ 
+ 	if (constraint == NULL) {
++		if (cursor->locked_cursor_forced) {
++			cursor->locked_cursor_forced = false;
++			cursor_set_image(cursor, NULL, NULL);
++		}
+ 		wl_list_init(&cursor->constraint_commit.link);
+ 		return;
+ 	}
+@@ -1387,6 +1461,19 @@ void sway_cursor_constrain(struct sway_cursor *cursor,
+ 	check_constraint_region(cursor);
+ 
+ 	wlr_pointer_constraint_v1_send_activated(constraint);
++	if (constraint->type == WLR_POINTER_CONSTRAINT_V1_LOCKED) {
++		sway_log(SWAY_INFO, "Pointer lock active; keeping the real compositor cursor visible");
++		if (cursor->image == NULL && cursor->image_surface == NULL) {
++			sway_log(SWAY_INFO, "Showing the compositor cursor for pointer lock");
++			cursor_set_image(cursor, "default", NULL);
++			cursor->locked_cursor_forced = true;
++		}
++		sway_log(SWAY_INFO, "Forwarding pointer lock at Sway cursor position %.2f,%.2f",
++			cursor->cursor->x, cursor->cursor->y);
++		wlr_wl_backend_set_pointer_locked(server.backend, true,
++			cursor->cursor->x, cursor->cursor->y);
++		cursor->host_cursor_warp_valid = false;
++	}
+ 
+ 	cursor->constraint_commit.notify = handle_constraint_commit;
+ 	wl_signal_add(&constraint->surface->events.commit,

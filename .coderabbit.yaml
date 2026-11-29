@@ -1,0 +1,52 @@
+# CodeRabbit configuration — https://docs.coderabbit.ai/reference/configuration-template
+language: pt-BR
+early_access: false
+
+reviews:
+  profile: chill
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  review_status: true
+  assess_linked_issues: true
+  auto_review:
+    enabled: true
+    drafts: false
+    # Review every PR fully, including the very first one that brings in
+    # the whole codebase.
+    auto_incremental_review: true
+  path_filters:
+    # Build artifacts and user data never reach the repo (see .gitignore),
+    # but keep the filter explicit as a guard.
+    - '!**/build/**'
+    - '!**/dist/**'
+    - '!**/__pycache__/**'
+  path_instructions:
+    - path: 'core/**/*.py'
+      instructions: |
+        Playback/recording core. Watch for race conditions between the player
+        worker thread and the UI thread (stop_event usage), timeout semantics
+        (timeout=0 means "wait forever" for vision_wait/vision_if by design),
+        and coordinate conversion between host and isolated-session spaces.
+    - path: 'linuxio/**/*.py'
+      instructions: |
+        Wayland/KDE/GNOME platform layer. Watch for subprocess pipes that are
+        never drained (deadlock risk), missing process cleanup on error paths,
+        and D-Bus signature correctness.
+    - path: 'editors/**/*.py'
+      instructions: |
+        Tk/customtkinter UI mixins. Watch for widget lifetime issues
+        (winfo_exists before after() callbacks), canvas item leaks, and
+        bindings that capture loop variables.
+    - path: 'tests/**/*.py'
+      instructions: |
+        Tests must stay headless-safe: no real compositor, no /dev/uinput,
+        no network. Mock platform backends instead.
+    - path: 'packaging/**'
+      instructions: |
+        Shell scripts for AppImage/container builds. Watch for unquoted
+        variables, missing set -euo pipefail, and allowlist drift (nothing
+        user-local may be bundled into the AppImage).
+
+chat:
+  auto_reply: true
