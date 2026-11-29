@@ -110,6 +110,7 @@ class FirstRunTests(unittest.TestCase):
         with mock.patch.object(first_run.gnome, 'extension_installed', return_value=True), \
              mock.patch.object(first_run.gnome, 'extension_outdated', return_value=True), \
              mock.patch.object(first_run.gnome, 'capture_supported', return_value=False), \
+             mock.patch.object(first_run.gnome, 'extension_enabled', return_value=True), \
              mock.patch.object(first_run.gnome, 'install_extension') as install:
             ok, msg = first_run.install_gnome_extension()
         self.assertTrue(ok)
@@ -124,6 +125,7 @@ class FirstRunTests(unittest.TestCase):
         with mock.patch.object(first_run.gnome, 'extension_installed', return_value=True), \
              mock.patch.object(first_run.gnome, 'extension_outdated', return_value=False), \
              mock.patch.object(first_run.gnome, 'capture_supported', return_value=False), \
+             mock.patch.object(first_run.gnome, 'extension_enabled', return_value=True), \
              mock.patch.object(first_run.gnome, 'install_extension') as install:
             ok, msg = first_run.install_gnome_extension()
         self.assertTrue(ok)

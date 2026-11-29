@@ -487,6 +487,8 @@ class InputHub:
                     ("key", old_keys, self._down), ("button", old_buttons, buttons))
                 for code in sorted(previous ^ current)
             ]
+        # Clear released modifiers in subscribers before reporting new presses.
+        changes.sort(key=lambda event: event.value)
         for event in changes:
             self._emit(event)
 
