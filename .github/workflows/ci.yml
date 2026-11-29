@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            python3 python3-venv python3-pip python3-tk \
+            gcc pkg-config libwayland-dev libwayland-bin libxkbcommon-dev \
+            wayland-protocols dbus xvfb
+
+      - name: Set up Python environment
+        run: |
+          python3 -m venv .venv
+          ./.venv/bin/pip install --upgrade pip
+          ./.venv/bin/pip install -r requirements.txt
+          ./.venv/bin/pip install pytest
+
+      - name: Run test suite
+        # The suite is headless-safe (Tk fakes, no real compositor needed).
+        run: |
+          ./.venv/bin/python -m pytest tests/ -q --no-header -p no:cacheprovider
+
+      - name: Build the Wayland input helper
+        # Proves the native helper still compiles; the binary itself is not
+        # committed (see .gitignore).
+        run: ./build-wayland-input.sh
+
+      - name: Syntax check every Python file
+        run: |
+          find . -name '*.py' -not -path './.venv/*' -not -path './build/*' \
+            -print0 | xargs -0 ./.venv/bin/python -m py_compile

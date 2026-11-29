@@ -1,0 +1,53 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+/native/target/
+
+# Logs
+*.log
+pytinytask.log
+
+# Backups
+*.bak
+config.json.bak
+
+# Macro autosaves / generated data
+macros/autosaves/
+macros/*.json
+macros/*.pttf
+
+# User-captured templates (personal data, not project assets)
+templates/*.png
+
+# Local app settings (regenerated on first run)
+config.json
+keybinds.json
+presets.json
+
+# Test caches
+.pytest_cache/
+
+# Build scratch dir
+work/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Compiled native helper (rebuilt by ./build-wayland-input.sh)
+linuxio/native/wayland-input
+linuxio/native/*.so

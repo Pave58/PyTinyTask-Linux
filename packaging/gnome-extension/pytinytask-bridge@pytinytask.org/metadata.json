@@ -1,0 +1,8 @@
+{
+  "uuid": "pytinytask-bridge@pytinytask.org",
+  "name": "PyTinyTask Bridge",
+  "description": "Exposes cursor position, monitor geometry, and window management over D-Bus for PyTinyTask on GNOME Wayland.",
+  "shell-version": ["45", "46", "47", "48", "49", "50", "51"],
+  "version": 1,
+  "url": "https://github.com/pytinytask/pytinytask-linux"
+}
