@@ -148,6 +148,31 @@ class GnomeBridgeTests(unittest.TestCase):
         self.assertFalse(tracker.running)
         self.assertFalse(self.fake.feed_active)
 
+    def test_cursor_signals_follow_current_bridge_owner(self):
+        bridge = gnome.get_bridge()
+        bridge._ensure_match()
+        successor = minidbus.Connection()
+        self.addCleanup(successor.close)
+        seen = []
+        bridge.pos_callbacks.append(lambda x, y, _t: seen.append((x, y)))
+
+        def emit(conn, x):
+            # Directed signals reach the client even without its match rule.
+            conn._send(minidbus._build(
+                minidbus.SIGNAL, conn._next_serial(), path=gnome.OBJECT_PATH,
+                interface=gnome.INTERFACE, member='CursorPos',
+                destination=bridge.conn.unique_name, signature='ii', body=(x, 0)))
+            conn.call(bridge.conn.unique_name, gnome.OBJECT_PATH,
+                      'org.freedesktop.DBus.Peer', 'Ping')
+
+        emit(successor, 1)
+        emit(self.fake.conn, 2)
+        self.fake.conn.release_name(gnome.BUS_NAME)
+        self.assertTrue(successor.request_name(gnome.BUS_NAME))
+        emit(self.fake.conn, 3)
+        emit(successor, 4)
+        self.assertEqual(seen, [(2, 0), (4, 0)])
+
     def test_unavailable_reports_missing_extension(self):
         self.fake.close()
         gnome._bridge = None

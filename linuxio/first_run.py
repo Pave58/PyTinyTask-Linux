@@ -172,14 +172,24 @@ def install_gnome_extension() -> Tuple[bool, str]:
         # GNOME Shell caches the imported module for the whole session, so the
         # new code only runs after logout/login (disable+enable re-runs the
         # already-imported old class; it never re-reads extension.js).
+        def enable_help(dst):
+            return (
+                f"Installed GNOME extension to {dst}, but enabling it could not be confirmed. "
+                "Log out and back in, then enable it from GNOME Extensions."
+            )
+
         if gnome.extension_installed() and (gnome.extension_outdated() or not gnome.capture_supported()):
             if gnome.extension_outdated():
-                gnome.install_extension(enable=True)
+                dst = gnome.install_extension(enable=True)
+                if gnome.extension_enabled() is False:
+                    return True, enable_help(dst)
                 done = "GNOME extension updated."
             elif gnome.extension_enabled() is False:
                 # The file is current but the extension is disabled; enabling
                 # it now is the only way it can load at the next login.
-                gnome.install_extension(enable=True)
+                dst = gnome.install_extension(enable=True)
+                if gnome.extension_enabled() is not True:
+                    return True, enable_help(dst)
                 done = "GNOME extension enabled."
             else:
                 # Already current on disk; the Shell just has not reloaded it.
@@ -191,10 +201,7 @@ def install_gnome_extension() -> Tuple[bool, str]:
         state = gnome.extension_state()
         dst = gnome.install_extension(enable=True)
         if gnome.extension_enabled() is False:
-            return True, (
-                f"Installed GNOME extension to {dst}, but it could not be enabled. "
-                "Log out and back in, then enable it from GNOME Extensions."
-            )
+            return True, enable_help(dst)
         if state == "INCOMPATIBLE":
             return True, (
                 f"Installed GNOME extension to {dst}. "

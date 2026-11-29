@@ -530,19 +530,18 @@ class Recorder(LinuxCaptureMixin):
 
     def stop(self):
         """Stop recording"""
-        was_recording = bool(self.recording)
-        try:
-            stop_timestamp = self._current_recording_timestamp()
-        except Exception:
-            stop_timestamp = self._last_action_timestamp(getattr(self, 'actions', []))
+        # Publish the cutoff before querying the compositor or flushing input.
+        with self.lock:
+            was_recording = bool(self.recording)
+            try:
+                stop_timestamp = self._current_recording_timestamp()
+            except Exception:
+                stop_timestamp = self._last_action_timestamp(self.actions)
+            self._stop_timestamp = stop_timestamp
         try:
             stop_cursor = self._get_cursor_position() if self.rec_mouse else None
         except Exception:
             stop_cursor = None
-
-        # Block new events from the moment stop is requested; the capture
-        # backends can take seconds to flush.
-        self._stop_timestamp = stop_timestamp
 
         with self._pause_lock:
             if self._pause_started_ns:
@@ -556,7 +555,8 @@ class Recorder(LinuxCaptureMixin):
         # Stop the capture backend first: it flushes the queued mouse events
         # (which are still recorded because ``recording`` is True at this point).
         self._stop_capture_backend()
-        self.recording = False
+        with self.lock:
+            self.recording = False
         self.game_mode = False
         self.relative_mouse_capture = False
         self.relative_mouse_raw = False
@@ -910,5 +910,9 @@ class Recorder(LinuxCaptureMixin):
         # Thread-safe, timestamp-ordered insert (mouse events are processed a few
         # milliseconds late, so they must slot in before newer moves).
         with self.lock:
+            if not force and (not self.recording or (
+                self._stop_timestamp is not None and dt >= self._stop_timestamp
+            )):
+                return
             self._insert_action_ordered(self.actions, Action(action_type, dt, **kwargs))
 

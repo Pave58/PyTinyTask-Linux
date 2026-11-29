@@ -97,7 +97,8 @@ def _parse_mutter_state(payload) -> List[dict]:
     state = _unwrap_busctl_json(payload)
     if not isinstance(state, list) or len(state) != 4:
         return []
-    monitors, logical_monitors = state[1], state[2]
+    monitors, logical_monitors, properties = state[1:]
+    layout_mode = properties.get("layout-mode", 1) if isinstance(properties, dict) else 1
     if not isinstance(monitors, list) or not isinstance(logical_monitors, list):
         return []
 
@@ -139,7 +140,8 @@ def _parse_mutter_state(payload) -> List[dict]:
         if int(transform) in (1, 3, 5, 7):
             width, height = height, width
         scale = float(scale) or 1.0
-        width, height = int(round(width / scale)), int(round(height / scale))
+        if layout_mode == 1:
+            width, height = int(round(width / scale)), int(round(height / scale))
         if width > 0 and height > 0:
             name = "+".join(str(member[0]) for member in members if isinstance(member, list) and member)
             out.append({"name": name, "rect": (int(x), int(y), int(x) + width, int(y) + height), "scale": scale})

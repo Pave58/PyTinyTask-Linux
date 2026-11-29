@@ -245,7 +245,7 @@ class Connection:
             raise
         self._serial = 0
         self._wlock = threading.Lock()
-        self._pending: Dict[int, Tuple[threading.Event, List[Any]]] = {}
+        self._pending: Dict[int, Tuple[threading.Event, List[Any], Optional[str]]] = {}
         self._plock = threading.Lock()
         self.handlers: Dict[Tuple[str, str, str], Callable[[Message], Any]] = {}
         self.signal_callbacks: List[Callable[[Message], None]] = []
@@ -302,22 +302,24 @@ class Connection:
         finally:
             self.closed = True
             with self._plock:
-                for ev, box in self._pending.values():
+                for ev, box, _ in self._pending.values():
                     box.append(DBusError("org.freedesktop.DBus.Error.Disconnected", "closed"))
                     ev.set()
 
     def _dispatch(self, msg: Message) -> None:
         if msg.type in (METHOD_RETURN, ERROR):
             with self._plock:
-                entry = self._pending.pop(msg.reply_serial, None)
-            if entry:
-                ev, box = entry
-                if msg.type == ERROR:
-                    text = msg.body[0] if msg.body and isinstance(msg.body[0], str) else ""
-                    box.append(DBusError(msg.error_name or "Error", text))
-                else:
-                    box.append(msg.body)
-                ev.set()
+                entry = self._pending.get(msg.reply_serial)
+                if entry is None or (entry[2] is not None and msg.sender != entry[2]):
+                    return
+                self._pending.pop(msg.reply_serial)
+            ev, box, _ = entry
+            if msg.type == ERROR:
+                text = msg.body[0] if msg.body and isinstance(msg.body[0], str) else ""
+                box.append(DBusError(msg.error_name or "Error", text))
+            else:
+                box.append(msg.body)
+            ev.set()
         elif msg.type == METHOD_CALL:
             self._handle_call(msg)
         elif msg.type == SIGNAL:
@@ -370,7 +372,9 @@ class Connection:
         serial = self._next_serial()
         ev, box = threading.Event(), []
         with self._plock:
-            self._pending[serial] = (ev, box)
+            # Owner tracking relies on authentic replies from the bus daemon.
+            sender = destination if destination == "org.freedesktop.DBus" else None
+            self._pending[serial] = (ev, box, sender)
         self._send(_build(METHOD_CALL, serial, path=path, interface=interface, member=member,
                           destination=destination, signature=signature, body=tuple(body)))
         if not ev.wait(timeout):
@@ -401,6 +405,15 @@ class Connection:
         except DBusError:
             return False
 
+    def get_name_owner(self, name: str) -> Optional[str]:
+        try:
+            return self.call("org.freedesktop.DBus", "/org/freedesktop/DBus",
+                             "org.freedesktop.DBus", "GetNameOwner", "s", (name,))[0]
+        except DBusError as exc:
+            if exc.name != "org.freedesktop.DBus.Error.NameHasNoOwner":
+                raise
+            return None
+
     def add_match(self, rule: str) -> None:
         self.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
                   "AddMatch", "s", (rule,))
@@ -418,3 +431,40 @@ class Connection:
             self.sock.close()
         except OSError:
             pass
+
+
+
+class NameOwner:
+    """Track a well-known name without blocking the D-Bus reader thread."""
+
+    def __init__(self, conn: Connection, name: str) -> None:
+        self._name = name
+        self._owner: Optional[str] = None
+        self._lock = threading.Lock()
+        self._changed = False
+        conn.signal_callbacks.append(self._on_signal)
+        try:
+            conn.add_match(
+                "type='signal',sender='org.freedesktop.DBus',path='/org/freedesktop/DBus',"
+                f"interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='{name}'"
+            )
+            owner = conn.get_name_owner(name)
+        except BaseException:
+            conn.signal_callbacks.remove(self._on_signal)
+            raise
+        with self._lock:
+            # A change dispatched during the lookup already supplies the owner.
+            if not self._changed:
+                self._owner = owner
+
+    def _on_signal(self, msg: Message) -> None:
+        if (msg.sender == "org.freedesktop.DBus" and msg.path == "/org/freedesktop/DBus"
+                and msg.interface == "org.freedesktop.DBus" and msg.member == "NameOwnerChanged"
+                and len(msg.body) == 3 and msg.body[0] == self._name):
+            with self._lock:
+                self._changed = True
+                self._owner = msg.body[2] or None
+
+    def matches(self, sender: Optional[str]) -> bool:
+        with self._lock:
+            return sender is not None and sender.startswith(":") and sender == self._owner

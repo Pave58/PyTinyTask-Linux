@@ -1,6 +1,7 @@
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -502,6 +503,34 @@ class RecorderLinuxTests(unittest.TestCase):
             self.start()
         self.assertIn('/dev/input', str(ctx.exception))
         self.assertFalse(self.rec.recording)
+
+    def test_stop_publishes_cutoff_before_cursor_query_and_event_insert(self):
+        self.start()
+        clamping, finish_clamping = threading.Event(), threading.Event()
+        worker = threading.Thread(target=self.rec.record_event, args=('move',),
+                                  kwargs={'x': 9, 'y': 9, 'timestamp': 1.0}, daemon=True)
+
+        def clamp(x, y):
+            if x == 9:
+                clamping.set()
+                finish_clamping.wait(2.0)
+            return x, y
+
+        def cursor():
+            self.rec.record_event('move', x=1, y=2, timestamp=1.0)
+            self.rec.record_event('move', x=3, y=4, timestamp=0.5)
+            finish_clamping.set()
+            worker.join(1.0)
+            return (0, 0)
+
+        with mock.patch.object(recorder_module, '_clamp_point_to_virtual_screen', side_effect=clamp), \
+             mock.patch.object(self.rec, '_current_recording_timestamp', return_value=1.0), \
+             mock.patch.object(self.rec, '_get_cursor_position', side_effect=cursor):
+            worker.start()
+            self.assertTrue(clamping.wait(1.0))
+            self.rec.stop()
+        self.assertFalse(worker.is_alive())
+        self.assertEqual([action.timestamp for action in self.rec.actions], [0.5])
 
     def test_duplicate_start_is_ignored_and_stop_timestamp_drops_late_events(self):
         self.start()

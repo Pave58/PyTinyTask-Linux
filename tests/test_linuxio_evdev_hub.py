@@ -65,6 +65,33 @@ class HubTests(unittest.TestCase):
         self.wait(2)
         self.assertEqual([(e.kind, e.y) for e in self.events], [('wheel', -1), ('wheel', 1)])
 
+    def test_syn_dropped_rebuilds_only_the_affected_device_state(self):
+        w1 = self.attach(hires=True)
+        w2 = self.attach()
+        os.write(w1, ev(kc.EV_KEY, 30, 1) + ev(kc.EV_KEY, 31, 1) + SYN)
+        os.write(w2, ev(kc.EV_KEY, 30, 1) + SYN)
+        self.wait_until(lambda: all(30 in dev.down for dev in self.hub._devices.values()))
+        with self.hub._event_lock:
+            self.events.clear()
+
+        def ioctl(_fd, request, buf):
+            from linuxio.evdev_input import EVIOCGKEY
+            self.assertEqual(request, EVIOCGKEY(len(buf)))
+            for code in (32, kc.BTN_LEFT):
+                buf[code // 8] |= 1 << (code % 8)
+
+        with mock.patch('linuxio.evdev_input.fcntl.ioctl', side_effect=ioctl):
+            os.write(w1, ev(kc.EV_REL, kc.REL_X, 99)
+                     + ev(kc.EV_REL, kc.REL_WHEEL_HI_RES, 120)
+                     + ev(kc.EV_SYN, kc.SYN_DROPPED, 0)
+                     + ev(kc.EV_KEY, 33, 1) + SYN
+                     + ev(kc.EV_REL, kc.REL_X, 3) + SYN)
+            self.wait(4)
+        self.assertEqual(self.hub.pressed_keys(), {30, 32})
+        self.assertEqual([(e.kind, e.code, e.value, e.x) for e in self.events], [
+            ('key', 31, 0, 0), ('key', 32, 1, 0), ('button', kc.BTN_LEFT, 1, 0), ('rel', 0, 0, 3),
+        ])
+
     def test_partial_reads_are_reassembled(self):
         w = self.attach()
         data = ev(kc.EV_KEY, 48, 1) + SYN

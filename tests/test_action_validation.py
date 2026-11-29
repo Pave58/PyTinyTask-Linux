@@ -233,6 +233,12 @@ class TestVisionIfTimeoutRoundTrip(unittest.TestCase):
         self.assertEqual(len(issues), 2)
         self.assertTrue(all('image target #' in issue for issue in issues))
 
+    def test_vision_target_threshold_and_default(self):
+        for target, expected in [({'threshold': 0.71}, 0.71), ({}, 0.88)]:
+            with self.subTest(target=target):
+                action = Action('vision_click', 0.0, target=target)
+                self.assertEqual(action.data['target']['confidence'], expected)
+
     def test_action_threshold_alias_validated_as_confidence(self):
         actions, errors, _ = deserialize_actions_payload({
             'format': MACRO_FORMAT,

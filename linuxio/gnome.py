@@ -13,7 +13,7 @@ from collections import deque
 from pathlib import Path
 from typing import Callable, Deque, List, Optional, Tuple
 
-from .minidbus import Connection, DBusError, Message
+from .minidbus import Connection, DBusError, Message, NameOwner
 
 logger = logging.getLogger(__name__)
 
@@ -197,10 +197,13 @@ class GnomeBridge:
         self.service = BUS_NAME
         self.pos_callbacks: List[Callable[[int, int, int], None]] = []
         self._match_installed = False
+        self._cursor_owner: Optional[NameOwner] = None
         self.conn.signal_callbacks.append(self._on_signal)
 
     def _on_signal(self, msg: Message) -> None:
         if msg.path != OBJECT_PATH or msg.interface != INTERFACE or msg.member != "CursorPos":
+            return
+        if self._cursor_owner is None or not self._cursor_owner.matches(msg.sender):
             return
         now = time.perf_counter_ns()
         try:
@@ -243,8 +246,10 @@ class GnomeBridge:
     def _ensure_match(self) -> None:
         if self._match_installed:
             return
+        if self._cursor_owner is None:
+            self._cursor_owner = NameOwner(self.conn, BUS_NAME)
         self.conn.add_match(
-            f"type='signal',interface='{INTERFACE}',member='CursorPos',path='{OBJECT_PATH}'"
+            f"type='signal',sender='{BUS_NAME}',interface='{INTERFACE}',member='CursorPos',path='{OBJECT_PATH}'"
         )
         self._match_installed = True
 
@@ -533,6 +538,11 @@ def capture_setup_problem() -> Optional[str]:
         )
     if capture_supported():
         return None
+    if extension_outdated():
+        return (
+            "Open Desktop Setup to update the PyTinyTask GNOME Shell extension for screen capture, "
+            "then log out and back in."
+        )
     return (
         "Screen capture (footage and image search) is paused until you log out and "
         "back in: the PyTinyTask GNOME Shell extension was updated, but GNOME only "

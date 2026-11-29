@@ -288,16 +288,18 @@ def main(argv=None) -> int:
     check_session()
     check_evdev()
     inj = check_uinput()
-    bridge = check_compositor()
-    check_screen()
-    check_layout()
-    check_isolated_playback()
-    if args.test_input:
-        test_input(inj, bridge)
-    else:
-        print("\n(run with --test-input to also verify pointer positioning; it will move your mouse)")
-    if inj:
-        inj.close()
+    try:
+        bridge = check_compositor()
+        check_screen()
+        check_layout()
+        check_isolated_playback()
+        if args.test_input:
+            test_input(inj, bridge)
+        else:
+            print("\n(run with --test-input to also verify pointer positioning; it will move your mouse)")
+    finally:
+        if inj is not None:
+            inj.close()
     print(f"\n{_results['ok']} ok, {_results['warn']} warnings, {_results['fail']} failures")
     return 1 if _results["fail"] else 0
 

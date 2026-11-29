@@ -16,6 +16,20 @@ class DoctorTests(unittest.TestCase):
     def tearDown(self):
         doctor._results.update(self.saved_results)
 
+    def test_main_closes_injector_when_pointer_probe_raises(self):
+        inj = mock.Mock()
+        inj.move_absolute.side_effect = OSError('pointer probe failed')
+        with mock.patch.multiple(
+            doctor, check_session=mock.DEFAULT, check_evdev=mock.DEFAULT,
+            check_uinput=mock.DEFAULT, check_compositor=mock.DEFAULT, check_screen=mock.DEFAULT,
+            check_layout=mock.DEFAULT, check_isolated_playback=mock.DEFAULT,
+        ) as checks, mock.patch('linuxio.screen.get_virtual_screen_rect', return_value=(0, 0, 100, 100)), \
+             contextlib.redirect_stdout(io.StringIO()):
+            checks['check_uinput'].return_value = inj
+            with self.assertRaisesRegex(OSError, 'pointer probe failed'):
+                doctor.main(['--test-input'])
+        inj.close.assert_called_once_with()
+
     def test_check_uinput_reports_missing_device(self):
         output = io.StringIO()
         with mock.patch.object(doctor.os.path, 'exists', return_value=False), \

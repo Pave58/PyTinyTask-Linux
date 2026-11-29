@@ -12,13 +12,15 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import tempfile
 import threading
 import time
+import uuid
 from collections import deque
 from typing import Callable, Deque, Dict, List, Optional, Tuple
 
-from .minidbus import Connection, DBusError, Message
+from .minidbus import Connection, DBusError, Message, NameOwner
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +54,7 @@ for (var i = 0; i < list.length; i++) {
     out.push({name: String(s.name), x: g.x, y: g.y, w: g.width, h: g.height,
               scale: (s.devicePixelRatio || s.scale || 1)});
 }
-callDBus(SVC, PATH, IFACE, "Screens", JSON.stringify(out));
+callDBus(SVC, PATH, IFACE, "Screens", "%(request)s", JSON.stringify(out));
 """
 
 WINDOWS_JS = _JS_PREAMBLE + """
@@ -105,6 +107,7 @@ class KWinBridge:
 
     def __init__(self) -> None:
         self.conn = Connection()
+        self.script_dir = None
         try:
             self.service = SERVICE_BASE
             if not self.conn.request_name(self.service):
@@ -115,15 +118,23 @@ class KWinBridge:
             self._oneshot: Dict[str, Tuple[threading.Event, list]] = {}
             self._lock = threading.Lock()
             self._loaded: Dict[str, int] = {}
-            self.script_dir = os.path.join(
-                os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir(), f"pytinytask-kwin-{os.getuid()}")
-            os.makedirs(self.script_dir, exist_ok=True)
+            self._kwin_owner = NameOwner(self.conn, "org.kde.KWin")
+            self.script_dir = tempfile.mkdtemp(
+                prefix="pytinytask-kwin-", dir=os.environ.get("XDG_RUNTIME_DIR") or None)
             for member in ("Pos", "Screens", "Windows"):
-                self.conn.export(OBJECT_PATH, INTERFACE, member, getattr(self, "_on_" + member.lower()))
+                handler = getattr(self, "_on_" + member.lower())
+                self.conn.export(OBJECT_PATH, INTERFACE, member,
+                                 lambda msg, handler=handler: self._from_kwin(msg, handler))
         except BaseException:
-            # Never leak the session-bus socket when initialization fails.
             self.conn.close()
+            if self.script_dir is not None:
+                shutil.rmtree(self.script_dir, ignore_errors=True)
             raise
+
+    def _from_kwin(self, msg: Message, handler):
+        if self._kwin_owner.matches(msg.sender):
+            return handler(msg)
+        return None
 
     # ── helper-service callbacks (called by KWin) ──────────────────────────
     def _on_pos(self, msg: Message) -> None:
@@ -141,7 +152,9 @@ class KWinBridge:
         return None
 
     def _on_screens(self, msg: Message) -> None:
-        self._complete("screens", msg.body[0] if msg.body else "[]")
+        if msg.signature == "ss":
+            request, value = msg.body
+            self._complete(f"screens:{request}", value)
 
     def _on_windows(self, msg: Message) -> None:
         self._complete("windows", msg.body[0] if msg.body else "[]")
@@ -149,9 +162,9 @@ class KWinBridge:
     def _complete(self, key: str, value) -> None:
         with self._lock:
             entry = self._oneshot.get(key)
-        if entry:
-            entry[1].append(value)
-            entry[0].set()
+            if entry and not entry[0].is_set():
+                entry[1].append(value)
+                entry[0].set()
 
     # ── script management ──────────────────────────────────────────────────
     def available(self) -> bool:
@@ -195,6 +208,12 @@ class KWinBridge:
             pass
 
     def run_oneshot(self, key: str, name: str, source: str, timeout: float = 2.0, **fmt):
+        screens_query = key == "screens"
+        if screens_query:
+            request = uuid.uuid4().hex
+            key = f"screens:{request}"
+            name = f"{name}-{request}"
+            fmt["request"] = request
         ev, box = threading.Event(), []
         with self._lock:
             self._oneshot[key] = (ev, box)
@@ -206,7 +225,14 @@ class KWinBridge:
         finally:
             with self._lock:
                 self._oneshot.pop(key, None)
-            self.unload_script(name)
+            try:
+                self.unload_script(name)
+            finally:
+                if screens_query:
+                    try:
+                        os.unlink(os.path.join(self.script_dir, f"{name}.js"))
+                    except FileNotFoundError:
+                        pass
 
     # ── queries ────────────────────────────────────────────────────────────
     def cursor_once(self, timeout: float = 1.5) -> Optional[Tuple[int, int]]:
@@ -239,9 +265,12 @@ class KWinBridge:
             self.unload_script("pytinytask-maximize")
 
     def close(self) -> None:
-        for name in list(self._loaded):
-            self.unload_script(name)
-        self.conn.close()
+        try:
+            for name in list(self._loaded):
+                self.unload_script(name)
+        finally:
+            self.conn.close()
+            shutil.rmtree(self.script_dir, ignore_errors=True)
 
 
 class CursorTracker:

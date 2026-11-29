@@ -15,6 +15,7 @@ from typing import Dict, Optional, Tuple
 # ── event types / misc ──────────────────────────────────────────────────────
 EV_SYN, EV_KEY, EV_REL, EV_ABS, EV_MSC = 0, 1, 2, 3, 4
 SYN_REPORT = 0
+SYN_DROPPED = 3
 REL_X, REL_Y, REL_HWHEEL, REL_WHEEL = 0, 1, 6, 8
 REL_WHEEL_HI_RES, REL_HWHEEL_HI_RES = 0x0B, 0x0C
 ABS_X, ABS_Y = 0, 1

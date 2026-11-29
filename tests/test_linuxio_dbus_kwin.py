@@ -1,5 +1,7 @@
 import json
 import os
+import re
+import stat
 import shutil
 import subprocess
 import sys
@@ -91,7 +93,6 @@ class FakeKWin:
         for sid in range(4, 40):
             self.conn.export(f'/Scripting/Script{sid}', 'org.kde.kwin.Script', 'run',
                              lambda m, sid=sid: self.run(sid))
-        self.client = minidbus.Connection()
 
     def load(self, msg):
         path, name = msg.body
@@ -113,7 +114,7 @@ class FakeKWin:
                 threading.Thread(target=self._execute, args=(name, src), daemon=True).start()
 
     def _execute(self, name, src):
-        call = lambda member, sig, body: self.client.call(
+        call = lambda member, sig, body: self.conn.call(
             kwin.SERVICE_BASE, kwin.OBJECT_PATH, kwin.INTERFACE, member, sig, body)
         time.sleep(0.02)
         if 'cursor' in name:
@@ -121,13 +122,13 @@ class FakeKWin:
                 call('Pos', 'ii', (100 + k, 200))
                 time.sleep(0.01)
         elif 'screens' in name:
-            call('Screens', 's', (json.dumps([{"name": "DP-1", "x": 0, "y": 0, "w": 1920, "h": 1080, "scale": 1}]),))
+            request = re.search(r'"Screens", "([0-9a-f]+)"', src)[1]
+            call('Screens', 'ss', (request, json.dumps([{"name": "DP-1", "x": 0, "y": 0, "w": 1920, "h": 1080, "scale": 1}]),))
         elif 'windows' in name:
             call('Windows', 's', (json.dumps([{"id": "{a}", "title": "T", "cls": "c", "x": 1, "y": 2, "w": 3, "h": 4}]),))
 
     def close(self):
         self.conn.close()
-        self.client.close()
 
 
 class KWinBridgeTests(DBusTestCase):
@@ -151,6 +152,60 @@ class KWinBridgeTests(DBusTestCase):
         self.assertEqual(bridge.windows()[0]['title'], 'T')
         # one-shot scripts are always unloaded again
         self.assertIn('pytinytask-cursor-once', self.fake.unloaded)
+
+    def test_private_script_directories_are_distinct_and_removed(self):
+        first, second = kwin.KWinBridge(), kwin.KWinBridge()
+        self.addCleanup(first.close)
+        self.addCleanup(second.close)
+        self.assertNotEqual(first.script_dir, second.script_dir)
+        self.assertEqual(stat.S_IMODE(os.stat(first.script_dir).st_mode), 0o700)
+        first.close()
+        self.assertFalse(os.path.exists(first.script_dir))
+        self.assertTrue(os.path.isdir(second.script_dir))
+
+    def test_callbacks_follow_current_kwin_owner(self):
+        bridge = kwin.get_bridge()
+        other = minidbus.Connection()
+        self.addCleanup(other.close)
+        seen = []
+        bridge.pos_callbacks.append(lambda x, y, _t: seen.append((x, y)))
+
+        def pos(conn, x):
+            conn.call(bridge.service, kwin.OBJECT_PATH, kwin.INTERFACE, 'Pos', 'ii', (x, 0))
+
+        pos(other, 1)
+        pos(self.fake.conn, 2)
+        self.fake.conn.release_name('org.kde.KWin')
+        self.assertTrue(other.request_name('org.kde.KWin'))
+        pos(self.fake.conn, 3)
+        pos(other, 4)
+        self.assertEqual(seen, [(2, 0), (4, 0)])
+
+    def test_overlapping_screens_receive_their_own_replies(self):
+        bridge = kwin.get_bridge()
+        first_ready, second_ready = threading.Event(), threading.Event()
+        requests = []
+        results = {}
+
+        def capture_request(name, src):
+            request = re.search(r'"Screens", "([0-9a-f]+)"', src)[1]
+            requests.append((name, request))
+            (first_ready if len(requests) == 1 else second_ready).set()
+
+        self.fake._execute = capture_request
+        first = threading.Thread(target=lambda: results.update(first=bridge.screens()), daemon=True)
+        second = threading.Thread(target=lambda: results.update(second=bridge.screens()), daemon=True)
+        first.start()
+        self.assertTrue(first_ready.wait(1))
+        second.start()
+        self.assertTrue(second_ready.wait(1))
+        for name, request in reversed(requests):
+            self.fake.conn.call(bridge.service, kwin.OBJECT_PATH, kwin.INTERFACE,
+                                'Screens', 'ss', (request, json.dumps([name])))
+        first.join(2)
+        second.join(2)
+        self.assertEqual(results, {'first': [requests[0][0]], 'second': [requests[1][0]]})
+        self.assertTrue(all(name in self.fake.unloaded for name, _ in requests))
 
     def test_tracker_lifecycle_and_script_content(self):
         tracker = kwin.get_tracker()

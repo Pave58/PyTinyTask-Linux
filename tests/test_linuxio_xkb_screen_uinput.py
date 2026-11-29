@@ -112,6 +112,11 @@ class ScreenTests(unittest.TestCase):
             {"name": "DP-1", "rect": (-2560, 120, -1280, 840), "scale": 2.0},
         ])
 
+        payload["data"][3] = atom("a{sv}", [pair("layout-mode", atom("u", 2))])
+        self.assertEqual(screen._parse_mutter_state(payload), [
+            {"name": "DP-1", "rect": (-2560, 120, 0, 1560), "scale": 2.0},
+        ])
+
     def test_gnome_wayland_capture_starts_with_flash_free_bridge_without_probing_kwin(self):
         old_desktop = os.environ.get("XDG_CURRENT_DESKTOP")
         old_session_desktop = os.environ.get("XDG_SESSION_DESKTOP")

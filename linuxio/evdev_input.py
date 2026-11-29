@@ -48,6 +48,12 @@ def _bits(fd: int, ev_type: int, size: int = 96) -> Set[int]:
     return {i * 8 + b for i, byte in enumerate(buf) for b in range(8) if byte >> b & 1}
 
 
+def _query_down(fd: int) -> Set[int]:
+    buf = bytearray(96)
+    fcntl.ioctl(fd, EVIOCGKEY(len(buf)), buf)
+    return {i * 8 + b for i, byte in enumerate(buf) for b in range(8) if byte >> b & 1}
+
+
 class _Device:
     def __init__(self, fd: int, path: str, name: str, keyboard: bool, pointer: bool, hires: bool,
                  hires_axes: Optional[Set[int]] = None):
@@ -55,6 +61,7 @@ class _Device:
         self.keyboard, self.pointer, self.hires = keyboard, pointer, hires
         # Scroll axes with high-resolution support: 0 = horizontal, 1 = vertical.
         self.hires_axes = set(hires_axes) if hires_axes is not None else ({0, 1} if hires else set())
+        self.sync_dropped = False
         self.dx = self.dy = 0
         self.wheel_acc = [0, 0]  # h, v in 1/120 notches
         self.wheel_lo = [0, 0]
@@ -92,12 +99,17 @@ class InputHub:
 
     # ── subscription ───────────────────────────────────────────────────────
     def subscribe(self, callback: Callable[[HubEvent], None]) -> int:
-        with self._lock:
-            token = self._next_token
-            self._next_token += 1
-            self._subs[token] = callback
-        self.start()
-        return token
+        with self._event_lock:
+            with self._lock:
+                token = self._next_token
+                self._next_token += 1
+                self._subs[token] = callback
+            try:
+                self.start()
+            except BaseException:
+                self.unsubscribe(token)
+                raise
+            return token
 
     def subscribe_with_snapshot(
         self,
@@ -202,7 +214,12 @@ class InputHub:
                     return
                 self._stop.clear()
                 self._sel = selectors.DefaultSelector()
-                self._wake_r, self._wake_w = os.pipe()
+                try:
+                    self._wake_r, self._wake_w = os.pipe()
+                except OSError:
+                    self._sel.close()
+                    self._sel = None
+                    raise
                 os.set_blocking(self._wake_r, False)
                 self._sel.register(self._wake_r, selectors.EVENT_READ, None)
                 # FDs added before start() (tests) are already in _devices;
@@ -357,17 +374,11 @@ class InputHub:
             except OSError:
                 dev.mono = False
             try:  # key state at attach time
-                kbuf = bytearray(96)
-                fcntl.ioctl(fd, EVIOCGKEY(96), kbuf)
-                for i, byte in enumerate(kbuf):
-                    for b in range(8):
-                        code = i * 8 + b
-                        if not byte >> b & 1:
-                            continue
-                        if dev.keyboard and code in kc.EVDEV_TO_VK:
-                            dev.down.add(code)
-                        if dev.pointer and code in kc.BUTTON_CODE_TO_NAME:
-                            dev.buttons.add(code)
+                down = _query_down(fd)
+                if dev.keyboard:
+                    dev.down = down.intersection(kc.EVDEV_TO_VK)
+                if dev.pointer:
+                    dev.buttons = down.intersection(kc.BUTTON_CODE_TO_NAME)
             except OSError:
                 pass
             return dev
@@ -457,7 +468,40 @@ class InputHub:
         with self._event_lock:
             self._handle_serialized(dev, etype, code, value, t_ns)
 
+    def _resync_device(self, dev: _Device, t_ns: int) -> None:
+        try:
+            down = _query_down(dev.fd)
+        except OSError:
+            logger.debug("could not resync input state for %s", dev.path, exc_info=True)
+            return
+        with self._lock:
+            old_keys = self._down
+            old_buttons = set().union(*(other.buttons for other in self._devices.values()))
+            dev.down = down.intersection(kc.EVDEV_TO_VK) if dev.keyboard else set()
+            dev.buttons = down.intersection(kc.BUTTON_CODE_TO_NAME) if dev.pointer else set()
+            self._down = set().union(*(other.down for other in self._devices.values()))
+            buttons = set().union(*(other.buttons for other in self._devices.values()))
+            changes = [
+                HubEvent(kind, code, int(code in current), 0, 0, t_ns)
+                for kind, previous, current in (
+                    ("key", old_keys, self._down), ("button", old_buttons, buttons))
+                for code in sorted(previous ^ current)
+            ]
+        for event in changes:
+            self._emit(event)
+
     def _handle_serialized(self, dev: _Device, etype: int, code: int, value: int, t_ns: int) -> None:
+        if etype == kc.EV_SYN and code == kc.SYN_DROPPED:
+            dev.sync_dropped = True
+            dev.dx = dev.dy = 0
+            dev.wheel_acc = [0, 0]
+            dev.wheel_lo = [0, 0]
+            return
+        if dev.sync_dropped:
+            if etype == kc.EV_SYN and code == kc.SYN_REPORT:
+                dev.sync_dropped = False
+                self._resync_device(dev, t_ns)
+            return
         if etype == kc.EV_KEY:
             if value == 2:
                 return

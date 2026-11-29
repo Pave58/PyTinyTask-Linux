@@ -118,11 +118,71 @@ class CompatTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             compat.keyboard.HotKey.parse('<nonsense>')
 
-    def test_numeric_hotkey_matches_layout_character_events(self):
-        # <65> is VK 'A'; events for the physical A key carry char='a'.
-        hot = compat.keyboard.GlobalHotKeys({'<65>': lambda: None})
-        parsed = hot._hot[0][0]
-        self.assertEqual(parsed, {compat._canon(compat.keyboard.KeyCode(vk=65, char='a'))})
+    def test_numeric_hotkeys_compare_event_vk_and_character_hotkeys_use_layout(self):
+        hits = []
+        hot = compat.keyboard.GlobalHotKeys({
+            '<65>': lambda: hits.append('VK_A'),
+            'a': lambda: hits.append('a'),
+            '<97>': lambda: hits.append('KP1'),
+        })
+        hot.start()
+        self.addCleanup(hot.stop)
+        self.press(79, 1)
+        self.press(79, 0)
+        self.press(30, 1)
+        self.press(30, 0)
+        hot._q.put(None)
+        hot.join(1.0)
+        self.assertEqual(hits, ['KP1', 'VK_A', 'a'])
+
+    def test_release_forgets_character_used_before_modifier_change(self):
+        hits = []
+        hot = compat.keyboard.GlobalHotKeys({'!+a': lambda: hits.append('combo')})
+        hot.start()
+        self.addCleanup(hot.stop)
+        for code, val in [(42, 1), (2, 1), (30, 1), (30, 0), (42, 0), (2, 0), (30, 1)]:
+            self.press(code, val)
+        hot._q.put(None)
+        hot.join(1.0)
+        self.assertEqual(hits, ['combo'])
+
+    def test_stop_before_subscription_token_is_published(self):
+        listener = compat.keyboard.Listener()
+        subscribe = self.hub.subscribe
+
+        def stop_after_subscribe(callback):
+            token = subscribe(callback)
+            listener.stop()
+            return token
+
+        with mock.patch.object(self.hub, 'subscribe', side_effect=stop_after_subscribe):
+            listener.start()
+        listener.join(1.0)
+        self.assertFalse(listener.running)
+        self.assertEqual(self.hub._subs, {})
+
+    def test_pipe_failure_leaves_no_subscription_or_ready_listener(self):
+        hub = InputHub(device_glob='/nonexistent*')
+        listener = compat.keyboard.Listener()
+        with mock.patch.object(compat, 'get_hub', return_value=hub), \
+             mock.patch('linuxio.evdev_input.os.pipe', side_effect=OSError('pipe failed')):
+            with self.assertRaisesRegex(OSError, 'pipe failed'):
+                listener.start()
+        with self.assertRaisesRegex(OSError, 'pipe failed'):
+            listener.wait()
+        self.assertFalse(listener._ready.is_set())
+        self.assertFalse(listener._thread.is_alive())
+        self.assertEqual(hub._subs, {})
+
+    def test_modifier_injection_failure_releases_already_pressed_modifier(self):
+        controller = compat.keyboard.Controller()
+        with mock.patch.object(controller, '_resolve', return_value=(30, True, True)), \
+             mock.patch.object(controller, '_inj') as get_injector:
+            key = get_injector.return_value.key
+            key.side_effect = [None, OSError('AltGr failed'), None]
+            with self.assertRaisesRegex(OSError, 'AltGr failed'):
+                controller.press('a')
+            self.assertEqual(key.call_args_list, [mock.call(42, True), mock.call(100, True), mock.call(42, False)])
 
 
 if __name__ == '__main__':

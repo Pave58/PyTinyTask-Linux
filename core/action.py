@@ -151,8 +151,8 @@ def _normalize_vision_target(data: Dict[str, Any], default_confidence: float = 0
     # Only inject the default after consulting the aliases: a target with just
     # threshold=0.95 must not silently fall back to 0.88.
     confidence_source = {
-        'confidence': target.get('confidence', data.get('confidence')),
-        'threshold': target.get('threshold', data.get('threshold')),
+        alias: value for alias in ('confidence', 'threshold')
+        if (value := target.get(alias, data.get(alias))) is not None
     }
     confidence = get_image_match_confidence(confidence_source, default=default_confidence)
 

@@ -131,6 +131,23 @@ class FirstRunTests(unittest.TestCase):
         self.assertIn('already up to date', msg)
         self.assertIn('log out and back in', msg.lower())
 
+    def test_current_extension_enable_failure_recommends_manual_enable(self):
+        with mock.patch.object(first_run.gnome, 'extension_installed', return_value=True), \
+             mock.patch.object(first_run.gnome, 'extension_outdated', return_value=False), \
+             mock.patch.object(first_run.gnome, 'capture_supported', return_value=False), \
+             mock.patch.object(first_run.gnome, 'extension_enabled', return_value=False), \
+             mock.patch.object(first_run.gnome, 'install_extension', return_value='/extension'):
+            ok, msg = first_run.install_gnome_extension()
+        self.assertTrue(ok)
+        self.assertIn('Installed GNOME extension to /extension', msg)
+        self.assertIn('enable it from GNOME Extensions', msg)
+
+    def test_capture_setup_problem_requests_update_when_disk_is_stale(self):
+        with mock.patch.object(first_run.gnome, 'get_bridge'), \
+             mock.patch.object(first_run.gnome, 'capture_supported', return_value=False), \
+             mock.patch.object(first_run.gnome, 'extension_outdated', return_value=True):
+            self.assertIn('Desktop Setup to update', first_run.gnome.capture_setup_problem())
+
     def test_capture_setup_problem_reports_stale_loaded_extension(self):
         """Startup health check: the bridge answers but lacks CaptureScreen,
         so the user is told to log out and back in (there is no button left)."""
@@ -138,7 +155,7 @@ class FirstRunTests(unittest.TestCase):
         with mock.patch.object(compositor, 'is_gnome', return_value=True), \
              mock.patch.object(first_run.gnome, 'get_bridge', return_value=mock.Mock()), \
              mock.patch.object(first_run.gnome, 'capture_supported', return_value=False), \
-             mock.patch.object(first_run.gnome, '_bridge', mock.Mock(), create=True):
+             mock.patch.object(first_run.gnome, 'extension_outdated', return_value=False):
             message = compositor.capture_setup_problem()
         self.assertIsNotNone(message)
         self.assertIn('log out and back in', message.lower())
